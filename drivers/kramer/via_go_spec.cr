@@ -15,10 +15,13 @@ DriverSpecs.mock_driver "Kramer::ViaGo" do
 
     # The DeviceInfo interface schedules the first poll after connecting.
     should_send(via_command("Login", password: "supass"), 12.seconds)
-    responds("Login Successful.\nNow Please send a command:\r\n")
+    responds("Login Successful.\n")
+    responds("Now Please send a command:\r\n")
 
     should_send(via_command("GetSerialNo"))
-    responds("MediaStatus|UP|1\r\nGetSerialNo|1234-5678-90-1234-5678")
+    responds("MediaStatus|UP|1\r\nGetSerialNo|1234-5678-90-1234-")
+    responds("5678\r")
+    responds("\n")
     should_send(via_command("GetVersion"))
     responds("GetVersion|2.1.0217.842\r\n")
     should_send(via_command("GetMacAdd"))
@@ -42,7 +45,7 @@ DriverSpecs.mock_driver "Kramer::ViaGo" do
     responds("Error12\r\n")
 
     should_send(via_command("Login", password: "supass"))
-    responds("Login successful now please send a command")
+    responds("Login successful now please send a command\r\n")
     should_send(via_command("Reboot"))
     responds("Reboot|1\r\n")
     reboot.get.should eq(true)
@@ -63,7 +66,7 @@ DriverSpecs.mock_driver "Kramer::ViaGo" do
     should_send(via_command("Login", "operator&amp;av", "p&lt;ss"))
     responds("<P><UN>operator&amp;av</UN><Pw")
     responds("d>p&lt;")
-    responds("ss</Pwd><Cmd>Login</Cmd></P>\r\nError13")
+    responds("ss</Pwd><Cmd>Login</Cmd></P>\r\nError13\r\n")
     expect_raises(PlaceOS::Driver::RemoteException, /Login failed: Error13/) { info.get }
 
     info = exec(:device_info)

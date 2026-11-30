@@ -39,7 +39,6 @@ class Kramer::ViaGo < PlaceOS::Driver
   @reboot_task : PlaceOS::Driver::Proxy::Scheduler::TaskWrapper? = nil
 
   def on_load
-    # Temporarily inspect each TCP read to determine the device's reply framing.
     reset_telnet
     on_update
   end
@@ -93,6 +92,8 @@ class Kramer::ViaGo < PlaceOS::Driver
   end
 
   private def reset_telnet : Nil
+    # The login acknowledgement includes a bare LF before the final CRLF.
+    transport.tokenizer = Tokenizer.new("\r\n")
     telnet = Telnet.new { |response| transport.send(response) }
     tag_match = 0
     redact_password = false
@@ -191,7 +192,7 @@ class Kramer::ViaGo < PlaceOS::Driver
     send(xml, **options) do |data, task|
       data = String.new(data)
       data.each_line do |line|
-        # The greeting can arrive in the same read as the login response.
+        # An unterminated greeting can prefix the login response.
         response = line.strip.lchop("Login:").strip
         next unless response.valid_encoding?
 
