@@ -53,6 +53,11 @@ module Vergesense
     property timestamp : Time
     property person_count : Int32?
     property signs_of_life : Bool?
+
+    # Partition IDs use the hardware ID before the slash.
+    def hardware_id : String?
+      id.try &.partition('/').first
+    end
   end
 
   struct Pagination
@@ -97,16 +102,11 @@ module Vergesense
       end
     end
 
-    # the hardware id of the sensor that last reported on this space
-    def reporting_sensor_id? : String?
-      last_reports.try &.first?.try &.id.try &.split('/').first
-    end
-
     # NOTE:: not returned by the API, we fill this in
     property signs_of_life : Bool?
 
     # NOTE:: not returned by the API, we fill this in from /hardware/sensors
-    # online, intermittent, offline or asleep
+    # online, intermittent, offline or asleep if all reporting sensors agree
     property sensor_status : String?
 
     def floor_key

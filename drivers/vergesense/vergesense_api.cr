@@ -20,9 +20,6 @@ class Vergesense::VergesenseAPI < PlaceOS::Driver
   getter floors : Hash(String, Floor) = {} of String => Floor
   getter spaces : Hash(String, String) = {} of String => String
 
-  # sensor id => network status
-  getter sensor_status : Hash(String, String) = {} of String => String
-
   @debug_payload : Bool = false
   @poll_every : Time::Span? = nil
   @sync_lock : Mutex = Mutex.new
@@ -48,18 +45,19 @@ class Vergesense::VergesenseAPI < PlaceOS::Driver
   def init_sync
     @sync_lock.synchronize do
       init_buildings
+      floors = fetch_floors
+      sensor_statuses = fetch_hardware_statuses
+      spaces = Array(Space).from_json(get_request("/spaces"))
 
-      if @buildings
-        init_floors
-        check_hardware_state
-        init_spaces
-        init_floors_status
+      @floors.merge!(floors)
+      spaces.each { |space| update_floor_space(space, sensor_statuses) }
+      init_floors_status
 
-        self["init_complete"] = true
-      end
+      self["init_complete"] = true
+    rescue error
+      logger.error(exception: error) { "failed to perform vergesense API sync" }
+      clear_sensor_statuses
     end
-  rescue e
-    logger.error { "failed to perform vergesense API sync\n#{e.inspect_with_backtrace}" }
   end
 
   EMPTY_HEADERS    = {} of String => String
@@ -94,26 +92,24 @@ class Vergesense::VergesenseAPI < PlaceOS::Driver
     @buildings = Array(Building).from_json(get_request("/buildings"))
   end
 
-  private def init_floors
-    @buildings.not_nil!.each do |building|
+  private def fetch_floors : Hash(String, Floor)
+    floors = {} of String => Floor
+    @buildings.each do |building|
       building_with_floors = BuildingWithFloors.from_json(get_request("/buildings/#{building.building_ref_id}"))
-      if building_with_floors
-        building_with_floors.floors.each do |floor|
-          floor_key = "#{building.building_ref_id}-#{floor.floor_ref_id}".strip
-          @floors[floor_key] = floor
-        end
+      building_with_floors.floors.each do |floor|
+        floor_key = "#{building.building_ref_id}-#{floor.floor_ref_id}".strip
+        floors[floor_key] = floor
       end
     end
-    @floors
+    floors
   end
 
-  private def init_spaces
-    spaces = Array(Space).from_json(get_request("/spaces"))
-    spaces.each do |remote_space|
-      update_floor_space(remote_space)
+  private def clear_sensor_statuses
+    @floors.each do |floor_key, floor|
+      next unless floor.spaces.any?(&.sensor_status)
+      floor.spaces.each { |space| space.sensor_status = nil }
+      update_single_floor_status(floor_key, floor)
     end
-
-    spaces
   end
 
   private def init_floors_status
@@ -129,28 +125,31 @@ class Vergesense::VergesenseAPI < PlaceOS::Driver
   end
 
   # Finds a space on a given floor and updates it in place.
-  private def update_floor_space(remote_space)
+  private def update_floor_space(remote_space, sensor_statuses : Hash(String, String)? = nil)
     floor = @floors[remote_space.floor_key]?
     if floor
       floor_space = floor.spaces.find { |space| space.ref_id == remote_space.ref_id }
+      remote_space.timestamp ||= remote_space.last_report_time?
+      # Webhooks carry occupancy updates, while only polls refresh hardware health.
+      remote_space.sensor_status = if sensor_statuses
+                                     space_sensor_status(remote_space, sensor_statuses)
+                                   else
+                                     floor_space.try &.sensor_status
+                                   end
       if floor_space
         floor_space.building_ref_id = remote_space.building_ref_id
         floor_space.floor_ref_id = remote_space.floor_ref_id
         floor_space.people = remote_space.people
         floor_space.motion_detected = remote_space.motion_detected
-        floor_space.timestamp = remote_space.last_report_time? || remote_space.timestamp
+        floor_space.timestamp = remote_space.timestamp
         floor_space.environment = remote_space.environment
         floor_space.name = remote_space.name if remote_space.name
         floor_space.capacity = remote_space.capacity if remote_space.capacity
         floor_space.max_capacity = remote_space.max_capacity if remote_space.max_capacity
         floor_space.signs_of_life = remote_space.signs_of_life?
-        # webhooks don't include last_reports, so keep the existing status
-        if sensor_id = remote_space.reporting_sensor_id?
-          floor_space.sensor_status = @sensor_status[sensor_id]?
-        end
+        floor_space.sensor_status = remote_space.sensor_status
       else
         remote_space.signs_of_life = remote_space.signs_of_life?
-        remote_space.sensor_status = remote_space.reporting_sensor_id?.try { |id| @sensor_status[id]? }
         floor.spaces << remote_space
       end
 
@@ -161,7 +160,24 @@ class Vergesense::VergesenseAPI < PlaceOS::Driver
     end
   end
 
-  private def check_hardware_state
+  # /spaces combines counts from all reporting sensors. A common status is
+  # meaningful only when each report maps to hardware with that status.
+  private def space_sensor_status(space, sensor_statuses) : String?
+    reports = space.last_reports
+    return unless reports
+
+    status = nil
+    reports.each do |report|
+      sensor_id = report.hardware_id
+      return unless sensor_id && (network_status = sensor_statuses[sensor_id]?)
+      return if status && status != network_status
+      status = network_status
+    end
+    status
+  end
+
+  # https://vergesense.readme.io/reference/hardware_sensors
+  private def fetch_hardware_statuses : Hash(String, String)
     statuses = {} of String => String
     paginated_request("/hardware/sensors") do |raw_json|
       Array(HardwareSensor).from_json(raw_json, "data").each do |sensor|
@@ -170,10 +186,11 @@ class Vergesense::VergesenseAPI < PlaceOS::Driver
         end
       end
     end
-    @sensor_status = statuses
+    statuses
   rescue error
     # don't prevent the space sync if hardware status is unavailable
     logger.warn(exception: error) { "failed to obtain hardware sensor status" }
+    {} of String => String
   end
 
   private def get_request(path)

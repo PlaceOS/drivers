@@ -5,12 +5,15 @@ DriverSpecs.mock_driver "Vergesense::RoomSensor" do
     Vergesense: {VergesenseMock},
   })
 
-  sleep 200.milliseconds
+  deadline = Time.instant + 3.seconds
+  until status[:sensor_status]? || Time.instant >= deadline
+    sleep 25.milliseconds
+  end
 
-  status[:presence].should eq(true)
-  status[:people].should eq(21)
-  status[:capacity].should eq(3)
-  status[:sensor_status].should eq("asleep")
+  status[:presence]?.should eq(true)
+  status[:people]?.should eq(21)
+  status[:capacity]?.should eq(3)
+  status[:sensor_status]?.should eq("asleep")
 
   sensors = exec(:sensors).get.not_nil!.as_a
   sensors.size.should eq 2
