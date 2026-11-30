@@ -32,13 +32,14 @@ class Kramer::ViaGo < PlaceOS::Driver
 
   private LOGIN_SUCCESS  = "Login successful now please send a command"
   private NOT_AUTHORIZED = "Error12"
+  private PASSWORD_TAG   = "<Pwd>"
 
   @request_lock = Mutex.new
   @authenticated_credentials : Tuple(String, String)? = nil
   @reboot_task : PlaceOS::Driver::Proxy::Scheduler::TaskWrapper? = nil
 
   def on_load
-    transport.tokenizer = Tokenizer.new("\n")
+    # Temporarily inspect each TCP read to determine the device's reply framing.
     reset_telnet
     on_update
   end
@@ -89,7 +90,36 @@ class Kramer::ViaGo < PlaceOS::Driver
 
   private def reset_telnet : Nil
     telnet = Telnet.new { |response| transport.send(response) }
-    transport.pre_processor { |data| telnet.buffer(data) }
+    tag_match = 0
+    redact_password = false
+    transport.pre_processor do |bytes|
+      data = telnet.buffer(bytes)
+      unless data.empty?
+        # An echoed login can span reads. Track the password tag across them.
+        visible = String.build do |io|
+          data.each do |byte|
+            if redact_password
+              next unless byte == '<'.ord
+              redact_password = false
+            end
+
+            io.write_byte(byte)
+            if byte == PASSWORD_TAG.byte_at(tag_match)
+              tag_match += 1
+              if tag_match == PASSWORD_TAG.bytesize
+                io << "[redacted]"
+                redact_password = true
+                tag_match = 0
+              end
+            else
+              tag_match = byte == '<'.ord ? 1 : 0
+            end
+          end
+        end
+        logger.debug { "device sent: #{visible.inspect}" }
+      end
+      data
+    end
   end
 
   private def schedule_reboot : Nil
@@ -155,21 +185,27 @@ class Kramer::ViaGo < PlaceOS::Driver
 
     prefix = "#{command}|"
     send(xml, **options) do |data, task|
-      # The greeting can arrive without a newline before the login response.
-      response = String.new(data).strip.lchop("Login:").strip
-      if response.matches?(/\AError\d+\z/)
-        @authenticated_credentials = nil if response == NOT_AUTHORIZED
-        task.abort(response)
-      elsif command.login?
-        task.success(response) if response == LOGIN_SUCCESS
-      elsif command.ip_info?
-        task.success(response) if response.starts_with?("IP:")
-      elsif response.starts_with?(prefix)
-        if value = response.lchop(prefix).strip.presence
-          task.success(value)
-        else
-          task.abort("empty response")
+      data = String.new(data)
+      data.each_line do |line|
+        # The greeting can arrive in the same read as the login response.
+        response = line.strip.lchop("Login:").strip
+        next unless response.valid_encoding?
+
+        if response.matches?(/\AError\d+\z/)
+          @authenticated_credentials = nil if response == NOT_AUTHORIZED
+          task.abort(response)
+        elsif command.login?
+          task.success(response) if response == LOGIN_SUCCESS
+        elsif command.ip_info?
+          task.success(response) if response.starts_with?("IP:")
+        elsif response.starts_with?(prefix)
+          if value = response.lchop(prefix).strip.presence
+            task.success(value)
+          else
+            task.abort("empty response")
+          end
         end
+        break unless task.state.unknown?
       end
     end.get(true)
   end
