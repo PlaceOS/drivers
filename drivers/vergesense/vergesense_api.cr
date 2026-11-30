@@ -20,6 +20,9 @@ class Vergesense::VergesenseAPI < PlaceOS::Driver
   getter floors : Hash(String, Floor) = {} of String => Floor
   getter spaces : Hash(String, String) = {} of String => String
 
+  # sensor id => network status
+  getter sensor_status : Hash(String, String) = {} of String => String
+
   @debug_payload : Bool = false
   @poll_every : Time::Span? = nil
   @sync_lock : Mutex = Mutex.new
@@ -48,6 +51,7 @@ class Vergesense::VergesenseAPI < PlaceOS::Driver
 
       if @buildings
         init_floors
+        check_hardware_state
         init_spaces
         init_floors_status
 
@@ -134,14 +138,19 @@ class Vergesense::VergesenseAPI < PlaceOS::Driver
         floor_space.floor_ref_id = remote_space.floor_ref_id
         floor_space.people = remote_space.people
         floor_space.motion_detected = remote_space.motion_detected
-        floor_space.timestamp = remote_space.last_report_time?
+        floor_space.timestamp = remote_space.last_report_time? || remote_space.timestamp
         floor_space.environment = remote_space.environment
         floor_space.name = remote_space.name if remote_space.name
         floor_space.capacity = remote_space.capacity if remote_space.capacity
         floor_space.max_capacity = remote_space.max_capacity if remote_space.max_capacity
         floor_space.signs_of_life = remote_space.signs_of_life?
+        # webhooks don't include last_reports, so keep the existing status
+        if sensor_id = remote_space.reporting_sensor_id?
+          floor_space.sensor_status = @sensor_status[sensor_id]?
+        end
       else
         remote_space.signs_of_life = remote_space.signs_of_life?
+        remote_space.sensor_status = remote_space.reporting_sensor_id?.try { |id| @sensor_status[id]? }
         floor.spaces << remote_space
       end
 
@@ -153,8 +162,18 @@ class Vergesense::VergesenseAPI < PlaceOS::Driver
   end
 
   private def check_hardware_state
-    # paginated_request("/hardware/sensors") do |raw_json|
-    # end
+    statuses = {} of String => String
+    paginated_request("/hardware/sensors") do |raw_json|
+      Array(HardwareSensor).from_json(raw_json, "data").each do |sensor|
+        if status = sensor.network_status
+          statuses[sensor.id] = status
+        end
+      end
+    end
+    @sensor_status = statuses
+  rescue error
+    # don't prevent the space sync if hardware status is unavailable
+    logger.warn(exception: error) { "failed to obtain hardware sensor status" }
   end
 
   private def get_request(path)

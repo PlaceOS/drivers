@@ -10,6 +10,7 @@ DriverSpecs.mock_driver "Vergesense::RoomSensor" do
   status[:presence].should eq(true)
   status[:people].should eq(21)
   status[:capacity].should eq(3)
+  status[:sensor_status].should eq("asleep")
 
   sensors = exec(:sensors).get.not_nil!.as_a
   sensors.size.should eq 2
@@ -42,6 +43,7 @@ class VergesenseMock < DriverSpecs::MockDriver
           },
           "timestamp"       => "2019-08-21T21:10:25Z",
           "motion_detected" => true,
+          "sensor_status"   => "asleep",
         },
       ],
     }

@@ -89,6 +89,32 @@ DriverSpecs.mock_driver "Vergesense::VergesenseAPI" do
 
   expect_http_request do |request, response|
     case request.path
+    when "/hardware/sensors"
+      response.status_code = 200
+      response << %({
+  "data": [
+    {
+      "id": "W91-IGI",
+      "type": "sensor",
+      "attributes": {
+        "model": "L302",
+        "firmware": "6.0.6.1",
+        "mac_address": null,
+        "state": "operational",
+        "network": {"status": "offline"},
+        "battery": {"status": "healthy"}
+      }
+    }
+  ],
+  "links": {"next": null, "prev": null}
+})
+    end
+  end
+
+  puts "SENT HARDWARE"
+
+  expect_http_request do |request, response|
+    case request.path
     when "/spaces"
       response.status_code = 200
       response << %([
@@ -100,7 +126,7 @@ DriverSpecs.mock_driver "Vergesense::VergesenseAPI" do
         "space_type": "conference_room",
         "last_reports": [
             {
-                "id": "W91-IGI",
+                "id": "W91-IGI/865973",
                 "person_count": 2,
                 "signs_of_life": null,
                 "motion_detected": null,
@@ -136,6 +162,8 @@ DriverSpecs.mock_driver "Vergesense::VergesenseAPI" do
         "capacity"        => 4,
         "max_capacity"    => 3,
         "people"          => {"count" => 2},
+        "timestamp"       => "2019-07-29T18:42:19Z",
+        "sensor_status"   => "offline",
       },
     ],
   })
@@ -181,6 +209,7 @@ DriverSpecs.mock_driver "Vergesense::VergesenseAPI" do
         },
         "timestamp"       => "2019-08-21T21:10:25Z",
         "motion_detected" => true,
+        "sensor_status"   => "offline",
       },
     ],
   })

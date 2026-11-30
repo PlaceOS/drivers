@@ -48,6 +48,8 @@ module Vergesense
   struct Report
     include JSON::Serializable
 
+    # sensor id, sometimes with a suffix i.e. "3BB-IMR/865973"
+    property id : String?
     property timestamp : Time
     property person_count : Int32?
     property signs_of_life : Bool?
@@ -95,8 +97,17 @@ module Vergesense
       end
     end
 
+    # the hardware id of the sensor that last reported on this space
+    def reporting_sensor_id? : String?
+      last_reports.try &.first?.try &.id.try &.split('/').first
+    end
+
     # NOTE:: not returned by the API, we fill this in
     property signs_of_life : Bool?
+
+    # NOTE:: not returned by the API, we fill this in from /hardware/sensors
+    # online, intermittent, offline or asleep
+    property sensor_status : String?
 
     def floor_key
       "#{building_ref_id}-#{floor_ref_id}".strip
@@ -104,6 +115,30 @@ module Vergesense
 
     def ref_id
       self.space_ref_id || self.floor_ref_id || self.space_type
+    end
+  end
+
+  struct HardwareNetwork
+    include JSON::Serializable
+
+    # online, intermittent, offline or asleep
+    property status : String?
+  end
+
+  struct HardwareAttributes
+    include JSON::Serializable
+
+    property network : HardwareNetwork?
+  end
+
+  struct HardwareSensor
+    include JSON::Serializable
+
+    property id : String
+    property attributes : HardwareAttributes?
+
+    def network_status : String?
+      attributes.try &.network.try &.status
     end
   end
 
