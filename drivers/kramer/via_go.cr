@@ -30,7 +30,7 @@ class Kramer::ViaGo < PlaceOS::Driver
     Reboot
   end
 
-  private LOGIN_SUCCESS  = "Login successful now please send a command"
+  private LOGIN_SUCCESS  = /\ALogin Successful\b/i
   private NOT_AUTHORIZED = "Error12"
   private PASSWORD_TAG   = "<Pwd>"
 
@@ -58,6 +58,10 @@ class Kramer::ViaGo < PlaceOS::Driver
     reset_telnet
     schedule.clear
     queue.clear(true)
+  end
+
+  def received(data, task) : Nil
+    # The Telnet preprocessor logs unsolicited payloads such as the greeting.
   end
 
   def device_info : Descriptor
@@ -195,7 +199,7 @@ class Kramer::ViaGo < PlaceOS::Driver
           @authenticated_credentials = nil if response == NOT_AUTHORIZED
           task.abort(response)
         elsif command.login?
-          task.success(response) if response == LOGIN_SUCCESS
+          task.success(response) if response.matches?(LOGIN_SUCCESS)
         elsif command.ip_info?
           task.success(response) if response.starts_with?("IP:")
         elsif response.starts_with?(prefix)

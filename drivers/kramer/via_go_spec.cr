@@ -11,11 +11,11 @@ DriverSpecs.mock_driver "Kramer::ViaGo" do
     # Ask the client for a terminal type, an option the driver declines.
     transmit(Bytes[255, 253, 24])
     should_send(Bytes[255, 252, 24])
-    transmit("Login: ")
+    transmit("Login\r\n")
 
     # The DeviceInfo interface schedules the first poll after connecting.
     should_send(via_command("Login", password: "supass"), 12.seconds)
-    responds("Login successful now please send a command")
+    responds("Login Successful.\nNow Please send a command:\r\n")
 
     should_send(via_command("GetSerialNo"))
     responds("MediaStatus|UP|1\r\nGetSerialNo|1234-5678-90-1234-5678")
@@ -42,7 +42,7 @@ DriverSpecs.mock_driver "Kramer::ViaGo" do
     responds("Error12\r\n")
 
     should_send(via_command("Login", password: "supass"))
-    responds("Login successful now please send a command\r\n")
+    responds("Login successful now please send a command")
     should_send(via_command("Reboot"))
     responds("Reboot|1\r\n")
     reboot.get.should eq(true)
