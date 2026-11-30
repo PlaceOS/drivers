@@ -65,6 +65,9 @@ class Vergesense::RoomSensor < PlaceOS::Driver
     self[:air_quality] = floor_space.environment.try(&.iaq.try(&.value))
 
     self[:capacity] = floor_space.max_capacity || floor_space.capacity
+
+    # online, intermittent, offline or asleep (nil if unknown)
+    self[:sensor_status] = floor_space.sensor_status
   end
 
   # ======================
