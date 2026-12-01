@@ -35,6 +35,7 @@ class Place::VIPVisitorAutomation < PlaceOS::Driver
 
   def on_load
     @workflows = setting?(Hash(String, Hash(String, JSON::Any)), :workflow_state) || @workflows
+    logger.debug { "monitoring Staff API booking changes, guest attendance and check-in" }
     monitor("staff/booking/changed") { |_, payload| booking_event(payload) }
     monitor("staff/guest/attending") { |_, payload| guest_event(payload) }
     monitor("staff/guest/checkin") { |_, payload| guest_event(payload) }
@@ -46,7 +47,10 @@ class Place::VIPVisitorAutomation < PlaceOS::Driver
     if action == "checked_in"
       action = event["checked_in"]? == true ? "arrived" : "departed"
     end
-    process_booking(event["id"].as_i64, action)
+    id = event["id"].as_i64
+    return if event["booking_type"]? && event["booking_type"] != "vip-visitor"
+    logger.debug { "received staff/booking/changed for booking #{id} (#{action})" }
+    process_booking(id, action)
   rescue error
     record_error(error)
   end
@@ -56,6 +60,7 @@ class Place::VIPVisitorAutomation < PlaceOS::Driver
     return unless id = event["booking_id"]?
     action = event["action"]?.try(&.as_s) || "changed"
     action = event["checkin"]? == false ? "departed" : "arrived" if action == "checkin"
+    logger.debug { "received guest event for booking #{id.as_i64} (#{action})" }
     process_booking(id.as_i64, action)
   rescue error
     record_error(error)
@@ -66,9 +71,13 @@ class Place::VIPVisitorAutomation < PlaceOS::Driver
   def process_booking(booking_id : Int64, action : String = "changed")
     @lock.synchronize do
       booking = fetch_vip_booking(booking_id)
-      return false unless booking
+      unless booking
+        logger.debug { "skipping booking #{booking_id}: requires an active standalone VIP visit in building #{building_id}" }
+        return false
+      end
       return false if action.in?("cancelled", "deleted", "rejected")
       state = workflow(booking_id)
+      logger.debug { "processing booking #{booking_id} (#{action}, confirmed=#{confirmed?(booking)})" }
       if confirmed?(booking)
         send_confirmation_for(booking, state)
         provision_plan_for(booking, state) { checkpoint }
@@ -89,8 +98,10 @@ class Place::VIPVisitorAutomation < PlaceOS::Driver
   @[Security(Level::Administrator)]
   def list_bookings(period_start : Int64, period_end : Int64)
     raise "period_end must be after period_start" unless period_end > period_start
-    bookings = staff_api.query_bookings(type: "vip-visitor", period_start: period_start,
-      period_end: period_end, zones: [building_id]).get
+    bookings = module_call("StaffAPI_1.query_bookings") do
+      staff_api.query_bookings(type: "vip-visitor", period_start: period_start,
+        period_end: period_end, zones: [building_id]).get
+    end
     bookings.as_a.select { |booking| eligible_booking?(booking) }
   end
 
@@ -185,7 +196,9 @@ class Place::VIPVisitorAutomation < PlaceOS::Driver
         beverage_preference: beverage, beverage_notes: beverage == "custom" ? beverage_notes : "", vip_confirmed: true,
       }.to_json).as_h
       # Invoke the workflow directly after saving; do not also publish an event.
-      staff_api.booking_extension_data(booking_id, fields, signal_changes: false).get
+      module_call("StaffAPI_1.booking_extension_data", booking_id) do
+        staff_api.booking_extension_data(booking_id, fields, signal_changes: false).get
+      end
     end
     process_booking(booking_id)
   rescue error
@@ -229,7 +242,9 @@ class Place::VIPVisitorAutomation < PlaceOS::Driver
   end
 
   private def fetch_vip_booking(booking_id : Int64) : JSON::Any?
-    booking = staff_api.get_booking(booking_id).get
+    booking = module_call("StaffAPI_1.get_booking", booking_id) do
+      staff_api.get_booking(booking_id).get
+    end
     eligible_booking?(booking) ? booking : nil
   end
 
@@ -264,7 +279,10 @@ class Place::VIPVisitorAutomation < PlaceOS::Driver
       booking["booking_start"]?, booking["booking_end"]?, booking["title"]?, booking["asset_id"]?,
       ext["vip_assistant_email"]?, ext["vip_assistant_name"]?,
     }.to_json)
-    return false if !force && state["invitation_signature"]? == signature
+    if !force && state["invitation_signature"]? == signature
+      logger.debug { "skipping unchanged invitation for booking #{booking["id"]}" }
+      return false
+    end
     send_invitation_email(booking, ext)
     state["invited"] = JSON::Any.new(true)
     state["invitation_signature"] = JSON::Any.new(signature)
@@ -282,16 +300,21 @@ class Place::VIPVisitorAutomation < PlaceOS::Driver
     true
   end
 
-  private def template_zone_ids : Array(String)
+  private def template_zone_ids(id : Int64) : Array(String)
     # Match Template Mailer's default send_template lookup. TemplateItems in
     # supported driver shards accepts scalar values, not zone-ID arrays.
-    [mailer.org_zone_id.get.as_s, mailer.building_zone_id.get.as_s]
+    org = module_call("Mailer_1.org_zone_id", id) { mailer.org_zone_id.get.as_s }
+    building = module_call("Mailer_1.building_zone_id", id) { mailer.building_zone_id.get.as_s }
+    [org, building]
   end
 
   private def send_notification_for(booking : JSON::Any, state : Hash(String, JSON::Any), action : String) : Bool
     return false if state[action]? == true
     # Without a configured metadata template, do not fall through to Mailer_2.
-    template = mailer.find_template?("vip_visitor.#{action}", template_zone_ids).get
+    zones = template_zone_ids(booking["id"].as_i64)
+    template = module_call("Mailer_1.find_template?", booking["id"].as_i64) do
+      mailer.find_template?("vip_visitor.#{action}", zones).get
+    end
     return false if template.raw.nil?
     host = booking["user_email"]?.try(&.as_s?).presence
     raise "booking user_email is required for notifications" unless host
@@ -299,6 +322,21 @@ class Place::VIPVisitorAutomation < PlaceOS::Driver
     state[action] = JSON::Any.new(true)
     checkpoint
     true
+  end
+
+  # Remote errors can include the request body. Keep identifiers and HTTP status,
+  # but never copy the raw exception message into the module log or status.
+  private def module_call(operation : String, booking_id : Int64? = nil, &)
+    context = booking_id ? "booking #{booking_id}: #{operation}" : operation
+    logger.debug { "calling #{context}" }
+    result = yield
+    logger.debug { "completed #{context}" }
+    result
+  rescue error
+    status = error.message.to_s.match(/(?:HTTP(?: status)?|status(?: code)?|response code|:)\s*[:=]?\s*([45]\d{2})\b/i).try(&.[1])
+    message = "#{context} failed (#{error.class}#{status ? ", HTTP #{status}" : ""})"
+    logger.warn { message }
+    raise message
   end
 
   private def checkpoint
@@ -335,12 +373,16 @@ class Place::VIPVisitorAutomation < PlaceOS::Driver
     }.each do |document_key, form_key|
       args[document_key] = args[form_key] if ext.has_key?(form_key)
     end
-    building = staff_api.zone(building_id).get
+    building = module_call("StaffAPI_1.zone", booking["id"].as_i64) do
+      staff_api.zone(building_id).get
+    end
     args["building_name"] = zone_display_name(building)
     args["level_name"] = ""
     booking["zones"].as_a.each do |id|
       next if id.as_s == building_id
-      zone = staff_api.zone(id.as_s).get
+      zone = module_call("StaffAPI_1.zone", booking["id"].as_i64) do
+        staff_api.zone(id.as_s).get
+      end
       if zone["tags"]?.try(&.as_a.includes?(JSON::Any.new("level")))
         args["level_name"] = zone_display_name(zone)
         break
@@ -354,7 +396,10 @@ class Place::VIPVisitorAutomation < PlaceOS::Driver
   end
 
   private def send_notice(to, template, booking, ext)
-    result = mailer.send_template(to, {"vip_visitor", template}, template_args(booking, ext)).get
+    args = template_args(booking, ext)
+    result = module_call("Mailer_1.send_template vip_visitor.#{template}", booking["id"].as_i64) do
+      mailer.send_template(to, {"vip_visitor", template}, args).get
+    end
     raise "VIP #{template} email was not sent; check template configuration" if result.raw.nil? || result == false
   end
 
@@ -389,9 +434,13 @@ class Place::VIPVisitorAutomation < PlaceOS::Driver
     args["visitor_email"] = visitor_email
     args["qr_code"] = "cid:vip-visitor-qr"
     host = booking["user_email"]?.try(&.as_s) || ""
-    png = mailer.generate_png_qrcode(text: "VISIT:#{visitor_email},#{visitor_email},#{id},#{host}", size: 256).get.as_s
+    png = module_call("Mailer_1.generate_png_qrcode", booking["id"].as_i64) do
+      mailer.generate_png_qrcode(text: "VISIT:#{visitor_email},#{visitor_email},#{id},#{host}", size: 256).get.as_s
+    end
     attachments = [{file_name: "vip-visitor.png", content: png, content_id: "vip-visitor-qr"}]
-    result = mailer.send_template(assistant, {"vip_visitor", "invitation"}, args, resource_attachments: attachments).get
+    result = module_call("Mailer_1.send_template vip_visitor.invitation", booking["id"].as_i64) do
+      mailer.send_template(assistant, {"vip_visitor", "invitation"}, args, resource_attachments: attachments).get
+    end
     raise "VIP invitation was not sent; check template configuration" if result.raw.nil? || result == false
   end
 
@@ -409,7 +458,9 @@ class Place::VIPVisitorAutomation < PlaceOS::Driver
              booking["title"]?.try(&.as_s?).presence || "VIP Visit"
       title = "#{name} - VIP Visit (#{booking["id"]})"
       raise "Planner plan title exceeds 255 characters" if title.size > 255
-      result = calendar.create_plan(group_id, title).get
+      result = module_call("Calendar_1.create_plan", booking["id"].as_i64) do
+        calendar.create_plan(group_id, title).get
+      end
       state["plan_id"] = JSON::Any.new(vip_planner_id(result))
       # Once the plan exists, retries keep its destination even after edits.
       state["planner_group_id"] = JSON::Any.new(group_id)
@@ -424,7 +475,9 @@ class Place::VIPVisitorAutomation < PlaceOS::Driver
       # Place each bucket after the preceding one, using the service's hint.
       # https://learn.microsoft.com/en-us/graph/api/resources/planner-order-hint-format
       order_hint = "#{state["bucket_order_hint"]?.try(&.as_s) || ""} !"
-      result = calendar.create_bucket(plan_id, name, order_hint).get
+      result = module_call("Calendar_1.create_bucket bucket=#{name}", booking["id"].as_i64) do
+        calendar.create_bucket(plan_id, name, order_hint).get
+      end
       buckets[name] = JSON::Any.new(vip_planner_id(result))
       state["bucket_order_hint"] = result["orderHint"]? || JSON::Any.new(order_hint)
       yield
@@ -435,14 +488,16 @@ class Place::VIPVisitorAutomation < PlaceOS::Driver
     due_at = booking["booking_start"]?.try(&.as_i64?).try { |value| Time.unix(value).to_rfc3339 }
     tasks.each do |key, title|
       next if task_ids[key]?
-      result = calendar.create_task(
-        plan_id: plan_id,
-        title: title,
-        bucket_id: buckets["To Do"].as_s,
-        assigned_to_user_ids: assignments[key]?,
-        due_date_time: due_at,
-        percent_complete: 0,
-      ).get
+      result = module_call("Calendar_1.create_task task=#{key}", booking["id"].as_i64) do
+        calendar.create_task(
+          plan_id: plan_id,
+          title: title,
+          bucket_id: buckets["To Do"].as_s,
+          assigned_to_user_ids: assignments[key]?,
+          due_date_time: due_at,
+          percent_complete: 0,
+        ).get
+      end
       task_ids[key] = JSON::Any.new(vip_planner_id(result))
       yield
     end

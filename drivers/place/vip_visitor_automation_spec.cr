@@ -265,7 +265,12 @@ DriverSpecs.mock_driver "Place::VIPVisitorAutomation" do
     planner_task_assignments: {meet_greet: ["user-greeter"]},
   })
 
-  exec(:process_booking, 1).get
+  # Workplace saves a standalone booking. Staff API publishes this signal after creation.
+  publish("staff/booking/changed", {id: 1, action: "create", booking_type: "vip-visitor", zones: ["zone-aecb"]}.to_json)
+  100.times do
+    break if status["last_booking_id"]? == 1
+    sleep 0.05
+  end
   invitation = system(:Mailer)[:last_args]
   uri = URI.parse(invitation["confirmation_url"].as_s)
   token = URI::Params.parse(uri.fragment.not_nil!.partition('?')[2])["uid"]
