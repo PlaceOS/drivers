@@ -231,6 +231,7 @@ class VIPMailerMock < DriverSpecs::MockDriver
     from : String | Array(String) | Nil = nil,
     reply_to : String | Array(String) | Nil = nil,
   )
+    self[:qr_content_id] = resource_attachments.first[:content_id] unless resource_attachments.empty?
     @sent_templates << template.join(".")
     self[:templates] = @sent_templates
     @recipients.concat(to.is_a?(String) ? [to] : to)
@@ -272,6 +273,9 @@ DriverSpecs.mock_driver "Place::VIPVisitorAutomation" do
     sleep 0.05
   end
   invitation = system(:Mailer)[:last_args]
+  content_id = system(:Mailer)[:qr_content_id].as_s
+  content_id.should match(/\A[^@\s]+@[^@\s]+\z/)
+  invitation["qr_code"].should eq "cid:#{content_id}"
   uri = URI.parse(invitation["confirmation_url"].as_s)
   token = URI::Params.parse(uri.fragment.not_nil!.partition('?')[2])["uid"]
   encoded = token.split('.')[1].tr("-_", "+/")

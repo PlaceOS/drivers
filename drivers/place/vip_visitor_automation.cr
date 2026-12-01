@@ -432,12 +432,13 @@ class Place::VIPVisitorAutomation < PlaceOS::Driver
     args = template_args(booking, ext)
     args["confirmation_url"] = url.to_s
     args["visitor_email"] = visitor_email
-    args["qr_code"] = "cid:vip-visitor-qr"
+    content_id = "#{UUID.random}@vip.placeos.invalid"
+    args["qr_code"] = "cid:#{content_id}"
     host = booking["user_email"]?.try(&.as_s) || ""
     png = module_call("Mailer_1.generate_png_qrcode", booking["id"].as_i64) do
       mailer.generate_png_qrcode(text: "VISIT:#{visitor_email},#{visitor_email},#{id},#{host}", size: 256).get.as_s
     end
-    attachments = [{file_name: "vip-visitor.png", content: png, content_id: "vip-visitor-qr"}]
+    attachments = [{file_name: "vip-visitor.png", content: png, content_id: content_id}]
     result = module_call("Mailer_1.send_template vip_visitor.invitation", booking["id"].as_i64) do
       mailer.send_template(assistant, {"vip_visitor", "invitation"}, args, resource_attachments: attachments).get
     end
