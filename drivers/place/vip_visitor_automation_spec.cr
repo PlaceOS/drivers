@@ -189,6 +189,12 @@ class VIPMailerMock < DriverSpecs::MockDriver
   @sent_templates = [] of String
   @missing_templates = [] of String
 
+  @confirmation_to = ""
+
+  def set_confirmation_to(email : String)
+    @confirmation_to = email
+  end
+
   def org_zone_id : String
     "zone-org"
   end
@@ -208,7 +214,7 @@ class VIPMailerMock < DriverSpecs::MockDriver
   def find_template?(template : String, zone_ids : Array(String)) : Hash(String, String | Int64)?
     raise "template lookup must match the mailer default context" unless zone_ids == ["zone-org", "zone-aecb"]
     return nil if @missing_templates.includes?(template)
-    {"trigger" => template} of String => String | Int64
+    {"trigger" => template, "to" => (template == "vip_visitor.confirmed" ? @confirmation_to : "")} of String => String | Int64
   end
 
   def on_load
@@ -237,6 +243,8 @@ class VIPMailerMock < DriverSpecs::MockDriver
     @recipients.concat(to.is_a?(String) ? [to] : to)
     self[:recipients] = @recipients
     self[:last_args] = args
+    self[:last_cc] = cc
+    self[:last_to] = to
     self[:last_template] = template
     true
   end
@@ -303,6 +311,8 @@ DriverSpecs.mock_driver "Place::VIPVisitorAutomation" do
   tasks.any?(&.includes?("Restaurant Reservation - Restaurant, Dubai")).should be_true
   tasks.any?(&.includes?("Driver - Third Party")).should be_true
   system(:Mailer)[:recipients].as_a.map(&.as_s).includes?("handler@example.com").should be_true
+  system(:Mailer)[:last_to].should eq ["host@example.com", "handler@example.com"]
+  system(:Mailer)[:last_cc].should eq [] of String
   emails = system(:Mailer)[:recipients]
   exec(:process_booking, 2).get
   system(:Calendar)[:tasks].as_a.size.should eq 9
@@ -365,16 +375,17 @@ DriverSpecs.mock_driver "Place::VIPVisitorAutomation" do
     handler_emails: ["handler@example.com"],
     planner_task_assignments: {meet_greet: ["user-greeter"]},
   })
+  host_messages = system(:Mailer)[:recipients].as_a.count { |email| email == "host@example.com" }
   publish("staff/booking/changed", {id: 15, action: "checked_in", checked_in: true}.to_json)
   sleep 0.5
   publish("staff/guest/checkin", {booking_id: 15, action: "checkin", checkin: true}.to_json)
   sleep 0.5
-  system(:Mailer)[:recipients].as_a.count { |email| email == "host@example.com" }.should eq 1
+  system(:Mailer)[:recipients].as_a.count { |email| email == "host@example.com" }.should eq host_messages + 1
   publish("staff/guest/checkin", {booking_id: 15, action: "checkin", checkin: false}.to_json)
   sleep 0.5
   publish("staff/booking/changed", {id: 15, action: "checked_in", checked_in: false}.to_json)
   sleep 0.5
-  system(:Mailer)[:recipients].as_a.count { |email| email == "host@example.com" }.should eq 2
+  system(:Mailer)[:recipients].as_a.count { |email| email == "host@example.com" }.should eq host_messages + 2
 
   # Editing a pending visit refreshes its invitation, without accepting it.
   system(:StaffAPI).as(VIPStaffMock).postpone_pending
@@ -528,4 +539,11 @@ DriverSpecs.mock_driver "Place::VIPVisitorAutomation" do
     tasks.size.should eq 1
     tasks.first.ends_with?("Welcome Beverage - #{preference}").should be_true
   end
+  settings({building_id: "zone-aecb", handler_emails: [] of String})
+  exec(:send_confirmation, 23).get
+  system(:Mailer)[:last_to].should eq ["host@example.com"]
+  system(:Mailer)[:last_cc].should eq [] of String
+  mailer.set_confirmation_to("ops@example.com")
+  exec(:send_confirmation, 24).get
+  system(:Mailer)[:last_cc].should eq ["host@example.com"]
 end

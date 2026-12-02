@@ -28,7 +28,7 @@ Configure deployment-specific values on the VIPVisitorAutomation module.
 | `confirmation_url` | HTTPS URL of the external form the assistant must complete; see the confirmation section below. |
 | `domain_uri` | PlaceOS HTTPS authority URL; its hostname becomes the invitation JWT audience. |
 | `jwt_private_key` | Signing key trusted by the deployment. Defaults to the key exposed by the framework; only override with the matching deployment key. |
-| `handler_emails` | Array of completed-form email recipients. Required when sending the confirmation email. Template To/CC/BCC can override or extend recipients. |
+| `handler_emails` | Additional completed-form recipients. The booking host receives the confirmation even when this list is empty or the template overrides To. |
 | `timezone` | IANA timezone used in emails and restaurant reservation task titles, e.g. `Asia/Dubai` or `Europe/London`. Default: `Asia/Dubai`. |
 | `planner_task_assignments` | Task keys mapped to arrays of Microsoft user object IDs; omitted tasks remain unassigned. See below. |
 | `workflow_state` | Automatically maintained progress, including destination, plan, bucket and task IDs. Do not populate manually or clear to retry; clearing progress can repeat external operations. |
@@ -73,7 +73,11 @@ returned, you can correct the booking or module group and retry. The assistant
 submission method preserves this internal booking field and does not accept a
 replacement destination.
 
-The group must already exist. Each confirmed visit gets a new plan with **To Do**,
+The selected Microsoft 365 group owns the plan. Hosts need membership in that
+group to open it. Use the same group for Workplace VIP booking access, and
+check the host’s membership when booking on someone else’s behalf.
+
+Each confirmed visit gets a new plan with **To Do**,
 **In Progress**, and **Done** buckets. Selected tasks start in To Do. This workflow
 does not create a Team, channel, Microsoft 365 group, or group membership.
 
@@ -120,7 +124,7 @@ Create these Template Mailer triggers:
 | Trigger | Default recipient and behaviour |
 | --- | --- |
 | `vip_visitor.invitation` | The booking's `extension_data.vip_assistant_email`; includes the form link and QR image. |
-| `vip_visitor.confirmed` | `handler_emails`; includes submitted form fields. |
+| `vip_visitor.confirmed` | Booking host (`user_email`) and configured handlers. Includes submitted form fields. |
 | `vip_visitor.arrived` | Booking host (`user_email`); skipped when this template is absent. |
 | `vip_visitor.departed` | Booking host (`user_email`); skipped when this template is absent. |
 

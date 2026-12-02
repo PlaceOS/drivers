@@ -292,9 +292,18 @@ class Place::VIPVisitorAutomation < PlaceOS::Driver
 
   private def send_confirmation_for(booking : JSON::Any, state : Hash(String, JSON::Any)) : Bool
     return false if state["confirmation_sent"]? == true
-    recipients = setting(Array(String), :handler_emails).reject(&.strip.empty?)
-    raise "handler_emails must be configured" if recipients.empty?
-    send_notice(recipients, "confirmed", booking, extension_data(booking))
+    host = booking["user_email"]?.try(&.as_s?).try(&.strip).presence || raise "booking user_email is required for confirmation"
+    handlers = setting(Array(String), :handler_emails).map(&.strip).reject(&.empty?)
+    recipients = ([host] + handlers).uniq(&.downcase)
+    # Template Mailer can replace To. Keep the host in CC unless already in the effective To list.
+    id = booking["id"].as_i64
+    zones = template_zone_ids(id)
+    template = module_call("Mailer_1.find_template? vip_visitor.confirmed", id) do
+      mailer.find_template?("vip_visitor.confirmed", zones).get
+    end
+    template_to = template.as_h?.try(&.["to"]?).try(&.as_s?).to_s.split(/[,;\s]+/).reject(&.empty?)
+    cc = template_to.empty? || template_to.any? { |email| email.downcase == host.downcase } ? [] of String : [host]
+    send_notice(recipients, "confirmed", booking, extension_data(booking), cc: cc)
     state["confirmation_sent"] = JSON::Any.new(true)
     checkpoint
     true
@@ -395,10 +404,10 @@ class Place::VIPVisitorAutomation < PlaceOS::Driver
     zone["display_name"]?.try(&.as_s?).presence || zone["name"]?.try(&.as_s?) || ""
   end
 
-  private def send_notice(to, template, booking, ext)
+  private def send_notice(to, template, booking, ext, cc = [] of String)
     args = template_args(booking, ext)
     result = module_call("Mailer_1.send_template vip_visitor.#{template}", booking["id"].as_i64) do
-      mailer.send_template(to, {"vip_visitor", template}, args).get
+      mailer.send_template(to, {"vip_visitor", template}, args, cc: cc).get
     end
     raise "VIP #{template} email was not sent; check template configuration" if result.raw.nil? || result == false
   end
