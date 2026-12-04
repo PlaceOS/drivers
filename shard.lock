@@ -87,15 +87,11 @@ shards:
 
   dns:
     git: https://github.com/spider-gazelle/dns.git
-    version: 1.9.2
+    version: 1.9.3
 
   dtls:
     git: https://github.com/spider-gazelle/crystal-dtls.git
     version: 0.9.4
-
-  ed25519:
-    git: https://github.com/spider-gazelle/ed25519.git
-    version: 1.1.0
 
   email:
     git: https://github.com/arcage/crystal-email.git
@@ -123,7 +119,7 @@ shards:
 
   google:
     git: https://github.com/placeos/google.git
-    version: 3.5.0
+    version: 3.5.1
 
   habitat:
     git: https://github.com/luckyframework/habitat.git
@@ -167,7 +163,7 @@ shards:
 
   jwt:
     git: https://github.com/crystal-community/jwt.git
-    version: 1.8.0
+    version: 2.1.0
 
   knx:
     git: https://github.com/spider-gazelle/knx.git
@@ -203,7 +199,7 @@ shards:
 
   openssl_ext:
     git: https://github.com/spider-gazelle/openssl_ext.git
-    version: 2.10.0
+    version: 2.11.0
 
   oq:
     git: https://github.com/blacksmoke16/oq.git
