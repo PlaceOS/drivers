@@ -40,7 +40,11 @@ DriverSpecs.mock_driver "Place::Bookings::GrantAreaAccess" do
   # ===================================================
   metadata_requests = staff_api.metadata_requests.size
   staff_api.use_assets
-  settings(base_settings.merge({use_desk_assets: true}))
+  # settings are replaced, keep the access allocated above
+  settings(base_settings.merge({
+    use_desk_assets:       true,
+    permissions_allocated: {"alice@org.com" => ["group-a"]},
+  }))
 
   # desks can have multiple security groups, only whitelisted groups are granted
   exec(:desks, "zone-level-1").get.should eq({
@@ -63,6 +67,33 @@ DriverSpecs.mock_driver "Place::Bookings::GrantAreaAccess" do
   report["allocated"].should eq ["group-a", "group-b"]
   report["blocked"].should eq({"asset-2" => ["group-blocked"]})
   report["in_whitelist_only"].should eq [] of String
+
+  # ===================================================
+  # preexisting access
+  # ===================================================
+  # erin was granted group-a by another system before booking
+  security.grant("group-a", "card-erin@org.com")
+  staff_api.extra_bookings << {id: 5, asset_id: "asset-1", user_email: "erin@org.com", booking_type: "desk"}
+
+  exec(:ensure_booking_access).get
+  security.members.should eq({
+    "group-a" => ["card-alice@org.com", "card-erin@org.com"],
+    "group-b" => ["card-alice@org.com", "card-bob@org.com", "card-erin@org.com"],
+  })
+  exec(:preexisting).get.should eq({"erin@org.com" => ["group-a"]})
+  exec(:allocations).get.not_nil!["erin@org.com"].should eq ["group-a", "group-b"]
+  status[:sync_errors].should eq [] of String
+
+  # the booking ends, only the access we granted is removed
+  staff_api.extra_bookings.clear
+  exec(:ensure_booking_access).get
+  security.members.should eq({
+    "group-a" => ["card-alice@org.com", "card-erin@org.com"],
+    "group-b" => ["card-alice@org.com", "card-bob@org.com"],
+  })
+  exec(:preexisting).get.should eq({} of String => Array(String))
+  exec(:allocations).get.not_nil!["erin@org.com"]?.should be_nil
+  status[:sync_errors].should eq [] of String
 end
 
 # :nodoc:
@@ -70,6 +101,7 @@ class StaffAPIMock < DriverSpecs::MockDriver
   getter metadata_requests : Array(String) = [] of String
   getter asset_requests : Array(Tuple(String?, String?)) = [] of Tuple(String?, String?)
   getter? assets_mode : Bool = false
+  getter extra_bookings : Array(NamedTuple(id: Int32, asset_id: String, user_email: String, booking_type: String)) = [] of NamedTuple(id: Int32, asset_id: String, user_email: String, booking_type: String)
 
   def use_assets
     @assets_mode = true
@@ -140,7 +172,7 @@ class StaffAPIMock < DriverSpecs::MockDriver
     ]
     # a booking still referencing the metadata desk id
     bookings << {id: 4, asset_id: "desk-1", user_email: "dave@org.com", booking_type: "desk"} if assets_mode?
-    bookings
+    bookings + extra_bookings
   end
 end
 
@@ -176,6 +208,11 @@ class SecurityMock < DriverSpecs::MockDriver
 
   # zone id => card holder ids
   @members = Hash(String, Array(String)).new { |hash, key| hash[key] = [] of String }
+
+  # access granted by another system
+  def grant(zone_id : String, card_holder_id : String)
+    @members[zone_id] << card_holder_id
+  end
 
   def members : Hash(String, Array(String))
     @members.transform_values(&.sort)

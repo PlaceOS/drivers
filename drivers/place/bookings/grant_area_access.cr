@@ -54,6 +54,9 @@ class Place::Bookings::GrantAreaAccess < PlaceOS::Driver
 
   # user_id => Array(special access)
   getter allocations : Hash(String, Array(String)) = {} of String => Array(String)
+  # user_id => Array(special access) the user had before we allocated it,
+  # this access belongs to another system so we never remove it
+  getter preexisting : Hash(String, Array(String)) = {} of String => Array(String)
   getter cached_username : Hash(String, String) = {} of String => String
   getter cached_user_lookups : Hash(String, String | Int64) = {} of String => String | Int64
   getter cached_zone_lookups : Hash(String, String | Int64) = {} of String => String | Int64
@@ -99,6 +102,7 @@ class Place::Bookings::GrantAreaAccess < PlaceOS::Driver
     # we ensure that allocations are recorded so we can unallocate as required
     @mutex.synchronize do
       @allocations = setting?(Hash(String, Array(String)), :permissions_allocated) || Hash(String, Array(String)).new
+      @preexisting = setting?(Hash(String, Array(String)), :permissions_preexisting) || Hash(String, Array(String)).new
     end
 
     schedule.clear
@@ -322,13 +326,25 @@ class Place::Bookings::GrantAreaAccess < PlaceOS::Driver
       logger.debug { "granting permissions: #{add.size}" }
 
       # apply the differences
+      preexisting = @preexisting
       security = security_system
       remove.each do |user_email, zones|
+        # access the user had before we allocated it is left in place,
+        # we just stop tracking it
+        existing = preexisting[user_email]? || [] of String
+        released, zones = zones.uniq.partition { |zone| existing.includes?(zone) }
+        unless released.empty?
+          existing.reject! { |zone| released.includes?(zone) }
+          preexisting.delete(user_email) if existing.empty?
+          logger.debug { "leaving preexisting access for #{user_email} in: #{released.join(", ")}" }
+        end
+        next if zones.empty?
+
         begin
           user_id = lookup_user_id(security, user_email)
           raise "unable to find user_id for: #{user_email}" unless user_id
 
-          zones.uniq!.each do |zone|
+          zones.each do |zone|
             begin
               zone_id = lookup_zone_id(security, zone)
               raise "unable to find zone_id for: #{zone}" unless zone_id
@@ -346,7 +362,8 @@ class Place::Bookings::GrantAreaAccess < PlaceOS::Driver
             end
           end
         rescue error
-          access_required[user_email] = allocations[user_email]
+          # (excluding any preexisting access that has been released)
+          access_required[user_email] = allocations[user_email] - released
           @notify_no_swipe_card << user_email if add.includes?(user_email)
           add.delete(user_email)
           msg = "failed to remove #{user_email} from security zones"
@@ -364,7 +381,11 @@ class Place::Bookings::GrantAreaAccess < PlaceOS::Driver
             begin
               zone_id = lookup_zone_id(security, zone)
               raise "unable to find zone_id for: #{zone}" unless zone_id
-              unless has_access?(security, zone_id, user_id)
+              if has_access?(security, zone_id, user_id)
+                # granted by another system, record it so we don't remove it
+                existing = preexisting[user_email]? || (preexisting[user_email] = [] of String)
+                existing << zone unless existing.includes?(zone)
+              else
                 with_retry("addition of #{user_email} to security zone #{zone}") do
                   security.zone_access_add_member(zone_id, user_id).get
                 end
@@ -392,7 +413,10 @@ class Place::Bookings::GrantAreaAccess < PlaceOS::Driver
       #  changes that have already been made against the security system)
       @allocations = access_required
       begin
-        with_retry("saving the applied permissions") { define_setting(:permissions_allocated, access_required) }
+        with_retry("saving the applied permissions") do
+          define_setting(:permissions_allocated, access_required)
+          define_setting(:permissions_preexisting, preexisting)
+        end
       rescue error
         msg = "failed to save the applied permissions"
         errors << msg
