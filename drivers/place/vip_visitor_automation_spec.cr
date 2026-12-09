@@ -281,6 +281,7 @@ DriverSpecs.mock_driver "Place::VIPVisitorAutomation" do
     sleep 0.05
   end
   invitation = system(:Mailer)[:last_args]
+  invitation.as_h.has_key?("plan_url").should be_false
   content_id = system(:Mailer)[:qr_content_id].as_s
   content_id.should match(/\A[^@\s]+@[^@\s]+\z/)
   invitation["qr_code"].should eq "cid:#{content_id}"
@@ -313,6 +314,7 @@ DriverSpecs.mock_driver "Place::VIPVisitorAutomation" do
   system(:Mailer)[:recipients].as_a.map(&.as_s).includes?("handler@example.com").should be_true
   system(:Mailer)[:last_to].should eq ["host@example.com", "handler@example.com"]
   system(:Mailer)[:last_cc].should eq [] of String
+  system(:Mailer)[:last_args]["plan_url"].should eq "https://planner.cloud.microsoft/webui/plan/plan-1/view/board"
   emails = system(:Mailer)[:recipients]
   exec(:process_booking, 2).get
   system(:Calendar)[:tasks].as_a.size.should eq 9
@@ -421,7 +423,10 @@ DriverSpecs.mock_driver "Place::VIPVisitorAutomation" do
   system(:Calendar)[:plans].as_a.size.should eq plans_before
   system(:Mailer)[:templates].as_a.size.should eq messages_before
 
-  fields = exec(:template_fields).get.as_a.first["fields"].as_a.map(&.["name"].as_s)
+  triggers = exec(:template_fields).get.as_a
+  triggers.select { |trigger| trigger["fields"].as_a.any? { |field| field["name"] == "plan_url" } }
+    .map(&.["trigger"]).should eq [["vip_visitor", "confirmed"]]
+  fields = triggers.first["fields"].as_a.map(&.["name"].as_s)
   %w(building_name level_name vip_contact_number assistant_name assistant_contact_number protocol_officer_contact_number beverage_preference beverage_notes).each do |key|
     fields.includes?(key).should be_true
   end
@@ -438,9 +443,17 @@ DriverSpecs.mock_driver "Place::VIPVisitorAutomation" do
   expect_raises(Exception) { exec(:send_confirmation, 1).get }
   expect_raises(Exception) { exec(:provision_plan, 1).get }
   system(:Calendar)[:plans].as_a.size.should eq plans_before
+  system(:Calendar).as(VIPCalendarMock).fail_next_plan
+  expect_raises(Exception) { exec(:send_confirmation, 16).get }
+  exec(:workflow_status, 16).get["confirmation_sent"]?.should be_nil
+  system(:Mailer)[:templates].as_a.size.should eq messages_before + 1
+  buckets_before = system(:Calendar)[:buckets].as_a.size
   exec(:send_confirmation, 16).get
   system(:Mailer)[:templates].as_a.last.should eq "vip_visitor.confirmed"
-  system(:Calendar)[:plans].as_a.size.should eq plans_before
+  plan_id = exec(:workflow_status, 16).get["plan_id"].as_s
+  system(:Mailer)[:last_args]["plan_url"].should eq "https://planner.cloud.microsoft/webui/plan/#{plan_id}/view/board"
+  system(:Calendar)[:buckets].as_a.size.should eq buckets_before
+  system(:Calendar)[:plans].as_a.size.should eq plans_before + 1
   messages_before = system(:Mailer)[:templates].as_a.size
   exec(:send_confirmation, 16).get
   system(:Mailer)[:templates].as_a.size.should eq messages_before
@@ -539,7 +552,7 @@ DriverSpecs.mock_driver "Place::VIPVisitorAutomation" do
     tasks.size.should eq 1
     tasks.first.ends_with?("Welcome Beverage - #{preference}").should be_true
   end
-  settings({building_id: "zone-aecb", handler_emails: [] of String})
+  settings({building_id: "zone-aecb", planner_group_id: "group-aecb", handler_emails: [] of String})
   exec(:send_confirmation, 23).get
   system(:Mailer)[:last_to].should eq ["host@example.com"]
   system(:Mailer)[:last_cc].should eq [] of String

@@ -80,7 +80,7 @@ class Place::VIPVisitorAutomation < PlaceOS::Driver
       logger.debug { "processing booking #{booking_id} (#{action}, confirmed=#{confirmed?(booking)})" }
       if confirmed?(booking)
         send_confirmation_for(booking, state)
-        provision_plan_for(booking, state) { checkpoint }
+        provision_plan_for(booking, state)
       else
         send_invitation_for(booking, state)
       end
@@ -124,7 +124,7 @@ class Place::VIPVisitorAutomation < PlaceOS::Driver
       {
         booking_id: booking_id, confirmed: confirmed?(booking),
         planner_group_id: planner_group_id(booking, state),
-        tasks: vip_planner_tasks(booking), template_args: template_args(booking, extension_data(booking)),
+        tasks: vip_planner_tasks(booking), template_args: template_args(booking, extension_data(booking), state["plan_id"]?.try(&.as_s)),
         workflow_state: workflow_snapshot(booking_id),
       }
     end
@@ -150,7 +150,7 @@ class Place::VIPVisitorAutomation < PlaceOS::Driver
   def provision_plan(booking_id : Int64)
     with_booking(booking_id) do |booking, state|
       require_confirmation(booking)
-      provision_plan_for(booking, state) { checkpoint }
+      provision_plan_for(booking, state)
       state["plan_id"]
     end
   end
@@ -211,7 +211,11 @@ class Place::VIPVisitorAutomation < PlaceOS::Driver
   def template_fields : Array(TemplateFields)
     fields = TEMPLATE_FIELD_NAMES.map { |name| {name: name, description: name.gsub('_', ' ')} }
     %w(invitation confirmed arrived departed).map do |name|
-      TemplateFields.new(trigger: {"vip_visitor", name}, name: "VIP visitor #{name}", description: "VIP visitor #{name}", fields: fields)
+      template_fields = fields
+      if name == "confirmed"
+        template_fields = fields + [{name: "plan_url", description: "Link to this visit’s Microsoft Planner board"}]
+      end
+      TemplateFields.new(trigger: {"vip_visitor", name}, name: "VIP visitor #{name}", description: "VIP visitor #{name}", fields: template_fields)
     end
   end
 
@@ -303,7 +307,8 @@ class Place::VIPVisitorAutomation < PlaceOS::Driver
     end
     template_to = template.as_h?.try(&.["to"]?).try(&.as_s?).to_s.split(/[,;\s]+/).reject(&.empty?)
     cc = template_to.empty? || template_to.any? { |email| email.downcase == host.downcase } ? [] of String : [host]
-    send_notice(recipients, "confirmed", booking, extension_data(booking), cc: cc)
+    plan_id = ensure_plan_id(booking, state)
+    send_notice(recipients, "confirmed", booking, extension_data(booking), cc: cc, plan_id: plan_id)
     state["confirmation_sent"] = JSON::Any.new(true)
     checkpoint
     true
@@ -358,10 +363,14 @@ class Place::VIPVisitorAutomation < PlaceOS::Driver
     logger.warn { "VIP workflow failed: #{error.message}" }
   end
 
-  private def template_args(booking, ext)
+  private def template_args(booking, ext, plan_id : String? = nil)
     args = Interface::Mailer::TemplateItems.new
     TEMPLATE_FIELD_NAMES.each { |name| args[name] = nil }
-    ext.each { |key, value| args[key] = value.raw.is_a?(String) ? value.as_s : value.to_json }
+    ext.each do |key, value|
+      next if key == "plan_url"
+      args[key] = value.raw.is_a?(String) ? value.as_s : value.to_json
+    end
+    args["plan_url"] = "https://planner.cloud.microsoft/webui/plan/#{URI.encode_path_segment(plan_id)}/view/board" if plan_id
     %w(id title user_name user_email booking_start booking_end).each do |key|
       args["booking_#{key}"] = booking[key]?.try(&.to_s)
     end
@@ -404,8 +413,8 @@ class Place::VIPVisitorAutomation < PlaceOS::Driver
     zone["display_name"]?.try(&.as_s?).presence || zone["name"]?.try(&.as_s?) || ""
   end
 
-  private def send_notice(to, template, booking, ext, cc = [] of String)
-    args = template_args(booking, ext)
+  private def send_notice(to, template, booking, ext, cc = [] of String, plan_id : String? = nil)
+    args = template_args(booking, ext, plan_id)
     result = module_call("Mailer_1.send_template vip_visitor.#{template}", booking["id"].as_i64) do
       mailer.send_template(to, {"vip_visitor", template}, args, cc: cc).get
     end
@@ -455,28 +464,31 @@ class Place::VIPVisitorAutomation < PlaceOS::Driver
   end
 
   # Planner orchestration uses the existing Calendar_1 module.
-  private def provision_plan_for(booking : JSON::Any, state : Hash(String, JSON::Any), &checkpoint : ->)
-    return if state["planner_complete"]?.try(&.as_bool?) == true
-
+  private def ensure_plan_id(booking : JSON::Any, state : Hash(String, JSON::Any)) : String
+    if existing = state["plan_id"]?
+      return existing.as_s
+    end
     group_id = planner_group_id(booking, state)
     raise "planner_group_id must identify an existing Microsoft 365 group" if group_id.empty?
+    name = booking["extension_data"]?.try(&.["vip_full_name"]?).try(&.as_s?).presence ||
+           booking["title"]?.try(&.as_s?).presence || "VIP Visit"
+    title = "#{name} - VIP Visit (#{booking["id"]})"
+    raise "Planner plan title exceeds 255 characters" if title.size > 255
+    result = module_call("Calendar_1.create_plan", booking["id"].as_i64) do
+      calendar.create_plan(group_id, title).get
+    end
+    plan_id = vip_planner_id(result)
+    state["plan_id"] = JSON::Any.new(plan_id)
+    state["planner_group_id"] = JSON::Any.new(group_id)
+    checkpoint
+    plan_id
+  end
+
+  private def provision_plan_for(booking : JSON::Any, state : Hash(String, JSON::Any))
+    return if state["planner_complete"]?.try(&.as_bool?) == true
+    plan_id = ensure_plan_id(booking, state)
     tasks = vip_planner_tasks(booking)
     assignments = setting?(Hash(String, Array(String)), :planner_task_assignments) || {} of String => Array(String)
-
-    unless state["plan_id"]?
-      name = booking["extension_data"]?.try(&.["vip_full_name"]?).try(&.as_s?).presence ||
-             booking["title"]?.try(&.as_s?).presence || "VIP Visit"
-      title = "#{name} - VIP Visit (#{booking["id"]})"
-      raise "Planner plan title exceeds 255 characters" if title.size > 255
-      result = module_call("Calendar_1.create_plan", booking["id"].as_i64) do
-        calendar.create_plan(group_id, title).get
-      end
-      state["plan_id"] = JSON::Any.new(vip_planner_id(result))
-      # Once the plan exists, retries keep its destination even after edits.
-      state["planner_group_id"] = JSON::Any.new(group_id)
-      yield
-    end
-    plan_id = state["plan_id"].as_s
 
     buckets = state["bucket_ids"]?.try(&.as_h) || {} of String => JSON::Any
     state["bucket_ids"] = JSON::Any.new(buckets)
@@ -490,7 +502,7 @@ class Place::VIPVisitorAutomation < PlaceOS::Driver
       end
       buckets[name] = JSON::Any.new(vip_planner_id(result))
       state["bucket_order_hint"] = result["orderHint"]? || JSON::Any.new(order_hint)
-      yield
+      checkpoint
     end
 
     task_ids = state["task_ids"]?.try(&.as_h) || {} of String => JSON::Any
@@ -509,10 +521,10 @@ class Place::VIPVisitorAutomation < PlaceOS::Driver
         ).get
       end
       task_ids[key] = JSON::Any.new(vip_planner_id(result))
-      yield
+      checkpoint
     end
     state["planner_complete"] = JSON::Any.new(true)
-    yield
+    checkpoint
   end
 
   private def planner_group_id(booking : JSON::Any, state : Hash(String, JSON::Any)) : String

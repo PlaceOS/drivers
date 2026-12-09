@@ -124,7 +124,7 @@ Create these Template Mailer triggers:
 | Trigger | Default recipient and behaviour |
 | --- | --- |
 | `vip_visitor.invitation` | The booking's `extension_data.vip_assistant_email`; includes the form link and QR image. |
-| `vip_visitor.confirmed` | Booking host (`user_email`) and configured handlers. Includes submitted form fields. |
+| `vip_visitor.confirmed` | Booking host (`user_email`) and configured handlers. Includes submitted form fields and the visit’s Planner board link. |
 | `vip_visitor.arrived` | Booking host (`user_email`); skipped when this template is absent. |
 | `vip_visitor.departed` | Booking host (`user_email`); skipped when this template is absent. |
 
@@ -156,6 +156,13 @@ Please complete the visit details: %{confirmation_url}
 
 The invitation includes an inline QR image; an HTML template can use
 `<img src="%{qr_code}" alt="Visitor QR code">`.
+
+Use `%{plan_url}` in the confirmed template for the Microsoft Planner board created
+for that booking. For an HTML email, use
+`<a href="%{plan_url}">Open the visit plan</a>`. Opening the link requires access
+to the plan’s Microsoft 365 group. The driver saves the plan ID before sending
+the confirmation and reuses it on retry. Automatic processing then adds the
+buckets and tasks.
 
 The confirmed template receives the actual form field names listed below, plus
 compatibility aliases from the original scope document. `%{submitted_details}`
@@ -248,7 +255,7 @@ validation and saved progress with automatic processing.
 | `preview_booking(booking_id)` | Returns confirmation status, resolved Planner group, proposed task titles, template arguments and current progress. Creates no token, email, booking update or Planner resource. |
 | `send_invitation(booking_id, force = false)` | Sends only the invitation for an unconfirmed booking. Skips an unchanged invitation unless `force` is true. |
 | `submit_confirmation(...)` | Persists the form fields and acceptance marker, then runs confirmation email and Planner stages. See the complete example above. |
-| `send_confirmation(booking_id)` | Sends only the completed-form email for an already-confirmed booking; skips an already-sent email. |
+| `send_confirmation(booking_id)` | Sends the completed-form email for a confirmed booking, creating the board if needed for its link. Skips an already-sent email. Buckets and tasks are handled by `provision_plan`. |
 | `provision_plan(booking_id)` | Creates/resumes only the plan, buckets and selected tasks for an already-confirmed booking. Returns the plan ID. |
 | `send_arrival_notification(booking_id)` | Sends only the arrival email if a template exists and it has not already been sent. Does not check the visitor in. |
 | `send_departure_notification(booking_id)` | Sends only the departure email if a template exists and it has not already been sent. Does not check the visitor out. |
