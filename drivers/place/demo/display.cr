@@ -29,8 +29,8 @@ class Place::Demo::Display < PlaceOS::Driver
     self[:power] = state
   end
 
-  def power?(**options)
-    self[:power].as_bool
+  def power?(**options) : Bool
+    self[:power]?.try(&.as_bool) || false
   end
 
   def switch_to(input : Input)
