@@ -26,6 +26,7 @@ class Place::Demo::Display < PlaceOS::Driver
   generic_name :Display
 
   def power(state : Bool)
+    logger.debug { "setting state: #{state}" }
     self[:power] = state
   end
 
