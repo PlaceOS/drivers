@@ -52,6 +52,9 @@ class Gallagher::AzureAPI < PlaceOS::Driver
     # changes the channel when you want to isolate signals
     door_event_channel: "event",
 
+    # set to false to disable monitoring for door events
+    _poll_events: true,
+
     # for client certificate authentication
     # https_private_key: "PEM format",
     # https_client_cert: "PEM format",
@@ -144,6 +147,7 @@ class Gallagher::AzureAPI < PlaceOS::Driver
     @custom_href_base = setting?(String, :custom_href_base)
 
     @door_event_channel = setting?(String, :door_event_channel) || "event"
+    @poll_events = setting?(Bool, :poll_events) != false
     @fixed_pdf_id = setting?(String, :fixed_pdf_id).presence || ""
 
     new_map = {} of String => EventMap
@@ -176,7 +180,7 @@ class Gallagher::AzureAPI < PlaceOS::Driver
     ensure_authenticated
     # query_endpoints
 
-    if !@ready
+    if @poll_events && !@ready
       @ready = true
       spawn { event_monitor }
     end
@@ -544,6 +548,7 @@ class Gallagher::AzureAPI < PlaceOS::Driver
   # @option options [Array] :access_groups An array of access groups to add this cardholder to. These may include `from` and `until` fields to dictate temporary access.
   # @option options [Array] :competencies An array of competencies to add this cardholder to.
   # @return [Hash] The cardholder that was created.
+  @[Security(Level::Administrator)]
   def create_cardholder(
     first_name : String,
     last_name : String,
@@ -571,6 +576,7 @@ class Gallagher::AzureAPI < PlaceOS::Driver
     Cardholder.from_json process(response)
   end
 
+  @[Security(Level::Administrator)]
   def update_cardholder(
     id : String | Int32? = nil,
     href : String? = nil,
@@ -620,6 +626,7 @@ class Gallagher::AzureAPI < PlaceOS::Driver
     result.presence && Cardholder.from_json(result)
   end
 
+  @[Security(Level::Administrator)]
   def disable_card(href : String)
     uri = get_path(href)
     cardholder_id = uri.split('/')[-3]
@@ -627,6 +634,7 @@ class Gallagher::AzureAPI < PlaceOS::Driver
     update_cardholder(cardholder_id, update_cards: [card])
   end
 
+  @[Security(Level::Administrator)]
   def delete_card(href : String)
     response = with_auth { delete(get_path(href), headers: @headers) }
     raise "failed to delete card #{href}" unless response.success?
@@ -636,6 +644,7 @@ class Gallagher::AzureAPI < PlaceOS::Driver
     !query_cardholders(filter).empty?
   end
 
+  @[Security(Level::Administrator)]
   def remove_cardholder_access(
     id : String? = nil,
     href : String? = nil,
@@ -708,6 +717,7 @@ class Gallagher::AzureAPI < PlaceOS::Driver
     access.try(&.href)
   end
 
+  @[Security(Level::Administrator)]
   def remove_access_group_member(group_id : String | Int32, cardholder_id : String | Int32, from_unix : Int64? = nil, until_unix : Int64? = nil) : Bool
     if href = access_group_member?(group_id, cardholder_id, from_unix, until_unix)
       response = with_auth { delete(get_path(href), headers: @headers) }
@@ -718,6 +728,7 @@ class Gallagher::AzureAPI < PlaceOS::Driver
     end
   end
 
+  @[Security(Level::Administrator)]
   def add_access_group_member(group_id : String | Int32, cardholder_id : String | Int32, from_unix : Int64? = nil, until_unix : Int64? = nil)
     from_time = Time.unix(from_unix) if from_unix
     until_time = Time.unix(until_unix) if until_unix
@@ -825,7 +836,7 @@ class Gallagher::AzureAPI < PlaceOS::Driver
     JSON.parse(response.body)
   end
 
-  @[Security(Level::Support)]
+  @[Security(Level::Administrator)]
   def delete_href(href : String)
     delete_card(href)
   end
@@ -911,7 +922,11 @@ class Gallagher::AzureAPI < PlaceOS::Driver
     sleep 2.seconds
 
     loop do
-      break unless @poll_events
+      unless @poll_events
+        # allow polling to restart if re-enabled
+        @ready = false
+        break
+      end
 
       begin
         logger.debug { "checking for events #{uri.request_target}" }
@@ -1017,13 +1032,13 @@ class Gallagher::AzureAPI < PlaceOS::Driver
   end
 
   # add a member to the zone
-  @[Security(Level::Support)]
+  @[Security(Level::Administrator)]
   def zone_access_add_member(zone_id : String | Int64, card_holder_id : String | Int64, from_unix : Int64? = nil, until_unix : Int64? = nil)
     add_access_group_member(zone_id.to_s, card_holder_id.to_s, from_unix, until_unix)
   end
 
   # remove a member from the zone
-  @[Security(Level::Support)]
+  @[Security(Level::Administrator)]
   def zone_access_remove_member(zone_id : String | Int64, card_holder_id : String | Int64, from_unix : Int64? = nil, until_unix : Int64? = nil)
     remove_access_group_member zone_id.to_s, card_holder_id.to_s, from_unix, until_unix
   end

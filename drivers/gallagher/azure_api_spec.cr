@@ -21,6 +21,7 @@ DriverSpecs.mock_driver "Gallagher::AzureAPI" do
     azure_scopes:            "api://gallagher/.default",
     azure_token_endpoint:    "/oauth/token",
     unique_pdf_name:         "email",
+    poll_events:             false,
   })
 
   # ===========================
@@ -39,13 +40,6 @@ DriverSpecs.mock_driver "Gallagher::AzureAPI" do
   end
   auth.get
   status[:authentication].should eq "authenticated"
-
-  # coming back online re-runs the connected callback, absorb its endpoints
-  # query (an error response keeps the event monitor out of this spec)
-  expect_http_request do |request, response|
-    request.path.should eq "/"
-    response.status_code = 500
-  end
 
   # ====================================================
   # a 401 response triggers re-auth + replays the request
@@ -112,6 +106,7 @@ DriverSpecs.mock_driver "Gallagher::AzureAPI" do
     azure_scopes:            "api://gallagher/.default",
     azure_token_endpoint:    "/oauth/token",
     unique_pdf_name:         "email",
+    poll_events:             false,
   })
 
   recovered = exec(:ensure_authenticated)
@@ -125,12 +120,6 @@ DriverSpecs.mock_driver "Gallagher::AzureAPI" do
   recovered.get
   status[:authentication].should eq "authenticated"
   status[:connected].should eq true
-
-  # recovery transitioned offline -> online, absorb the endpoints query
-  expect_http_request do |request, response|
-    request.path.should eq "/"
-    response.status_code = 500
-  end
 
   # ===================================================================
   # persistent 401s despite valid tokens (bad APIM key) marks us offline

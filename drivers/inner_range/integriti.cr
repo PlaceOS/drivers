@@ -403,12 +403,12 @@ class InnerRange::Integriti < PlaceOS::Driver
   # these are special routes for adding or removing items from collections
   # use XML.build_fragment as errors if there is a version header: <?xml version="1.0"?>
 
-  @[PlaceOS::Driver::Security(Level::Support)]
+  @[PlaceOS::Driver::Security(Level::Administrator)]
   def add_to_collection(type : String, id : String, property_name : String, payload : String)
     check patch("/v2/User/#{type}/#{id}/#{property_name}/addToCollection?IncludeObjectInResult=true", body: payload)
   end
 
-  @[PlaceOS::Driver::Security(Level::Support)]
+  @[PlaceOS::Driver::Security(Level::Administrator)]
   def remove_from_collection(type : String, id : String, property_name : String, payload : String)
     check patch("/v2/User/#{type}/#{id}/#{property_name}/removeFromCollection?IncludeObjectInResult=true", body: payload)
   end
@@ -463,7 +463,7 @@ class InnerRange::Integriti < PlaceOS::Driver
   alias UpdateFields = Hash(String, String | Float64 | Int64 | Bool | Ref | Nil)
 
   # This is the only way to add or update a database entry...
-  @[PlaceOS::Driver::Security(Level::Support)]
+  @[PlaceOS::Driver::Security(Level::Administrator)]
   def add_or_update(payload : String, return_object : Bool = false)
     if return_object
       check post("/v2/User/AddOrUpdate?IncludeObjectInResult=true", body: payload)
@@ -498,7 +498,7 @@ class InnerRange::Integriti < PlaceOS::Driver
     end
   end
 
-  @[PlaceOS::Driver::Security(Level::Support)]
+  @[PlaceOS::Driver::Security(Level::Administrator)]
   def add_entry(type : String, fields : UpdateFields, return_object : Bool = false)
     add(type, return_object) { |xml| apply_fields(xml, fields) }
   end
@@ -515,7 +515,7 @@ class InnerRange::Integriti < PlaceOS::Driver
 
   # use this to update fields in various models, like:
   # update_entry(type: "User", id: "U5", fields: {cf_HasMobileCredential: true})
-  @[PlaceOS::Driver::Security(Level::Support)]
+  @[PlaceOS::Driver::Security(Level::Administrator)]
   def update_entry(type : String, id : String, fields : UpdateFields, attribute : String = "Address", return_object : Bool = false)
     update(type, id, attribute, return_object) { |xml| apply_fields(xml, fields) }
   end
@@ -699,7 +699,7 @@ class InnerRange::Integriti < PlaceOS::Driver
     users(email: email).map(&.address.as(String))
   end
 
-  @[PlaceOS::Driver::Security(Level::Support)]
+  @[PlaceOS::Driver::Security(Level::Administrator)]
   def create_user(name : String, email : String, phone : String? = nil, site_id : String | Int64? = nil, csv : String? = nil, license : String? = nil) : String
     first_name, second_name = name.includes?(' ') ? name.split(' ', 2) : {name, "not provided"}
 
@@ -715,7 +715,7 @@ class InnerRange::Integriti < PlaceOS::Driver
     user.address.as(String)
   end
 
-  @[PlaceOS::Driver::Security(Level::Support)]
+  @[PlaceOS::Driver::Security(Level::Administrator)]
   def update_user_custom(
     user_id : String,
     email : String? = nil,
@@ -786,7 +786,7 @@ class InnerRange::Integriti < PlaceOS::Driver
     email_user_id
   end
 
-  @[PlaceOS::Driver::Security(Level::Support)]
+  @[PlaceOS::Driver::Security(Level::Administrator)]
   def modify_user_permissions(
     user_id : String,
     group_id : String,
@@ -825,7 +825,7 @@ class InnerRange::Integriti < PlaceOS::Driver
   end
 
   # sets or unsets the Permission Group
-  @[PlaceOS::Driver::Security(Level::Support)]
+  @[PlaceOS::Driver::Security(Level::Administrator)]
   def set_user_primary_permission_group(user_id : String, permission_group_id : String?)
     if permission_group_id
       update_entry("User", user_id, UpdateFields{
@@ -838,7 +838,7 @@ class InnerRange::Integriti < PlaceOS::Driver
     end
   end
 
-  @[PlaceOS::Driver::Security(Level::Support)]
+  @[PlaceOS::Driver::Security(Level::Administrator)]
   def delete_permission(user_id : String, permission_id : String)
     payload = XML.build_fragment(indent: "  ") do |xml|
       xml.element("UserPermission", {"ID" => permission_id}) do
@@ -925,7 +925,7 @@ class InnerRange::Integriti < PlaceOS::Driver
     extract_card(document)
   end
 
-  @[PlaceOS::Driver::Security(Level::Support)]
+  @[PlaceOS::Driver::Security(Level::Administrator)]
   def create_card(
     # facility : UInt32, is defined in the card template
     card_number : String | Int64,
@@ -961,7 +961,7 @@ class InnerRange::Integriti < PlaceOS::Driver
   end
 
   # sets or unsets the user associated with this card
-  @[PlaceOS::Driver::Security(Level::Support)]
+  @[PlaceOS::Driver::Security(Level::Administrator)]
   def set_card_user(card_id : String, user_id : String?, partition_id : String | Int32? = nil)
     if user_id
       update_entry("Card", card_id, UpdateFields{
@@ -1142,7 +1142,7 @@ class InnerRange::Integriti < PlaceOS::Driver
 
   PERMISSION_REGEX = /ID\:\s+(?<id>[a-f0-9\-]+)\s+added/
 
-  @[PlaceOS::Driver::Security(Level::Support)]
+  @[PlaceOS::Driver::Security(Level::Administrator)]
   def grant_access(
     name : String,
     email : String,
@@ -1179,7 +1179,7 @@ class InnerRange::Integriti < PlaceOS::Driver
     Guest.new(user_id, matching["id"], "")
   end
 
-  @[PlaceOS::Driver::Security(Level::Support)]
+  @[PlaceOS::Driver::Security(Level::Administrator)]
   def assign_card_to_user(
     user_id : String,
     card_template : String,
