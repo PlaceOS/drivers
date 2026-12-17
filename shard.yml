@@ -8,7 +8,7 @@ dependencies:
 
   bindata:
     github: spider-gazelle/bindata
-    version: ~> 2.0
+    version: ~> 3.2
 
   placeos-models:
     github: placeos/models

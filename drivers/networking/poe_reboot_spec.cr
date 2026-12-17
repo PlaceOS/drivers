@@ -100,9 +100,8 @@ private class PoeSwitchFixture
     bindings = case request.request
                when .get_bulk?
                  cursor = oid_arcs(request.oid)
-                 # The shard decodes the GetBulk max-repetitions slot as error_index.
                  values = rows.values.select { |value| oid_arcs(value.oid) > cursor }
-                   .sort_by { |value| oid_arcs(value.oid) }.first(request.error_index)
+                   .sort_by { |value| oid_arcs(value.oid) }.first(request.max_repetitions)
                  values.empty? ? [exception_binding(request.oid, 2)] : values
                when .get?
                  if (remaining = @dhcp_reads_remaining) && remaining > 0 && request.oid.starts_with?("#{DHCP_ENTRY}.3.")

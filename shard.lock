@@ -39,7 +39,7 @@ shards:
 
   bindata:
     git: https://github.com/spider-gazelle/bindata.git
-    version: 2.1.1
+    version: 3.2.1
 
   bisect:
     git: https://github.com/spider-gazelle/bisect.git
@@ -331,7 +331,7 @@ shards:
 
   snmp:
     git: https://github.com/spider-gazelle/crystal-snmp.git
-    version: 1.0.0
+    version: 1.0.2
 
   ssh2:
     git: https://github.com/spider-gazelle/ssh2.cr.git
