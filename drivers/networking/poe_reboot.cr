@@ -20,7 +20,8 @@ class Networking::PoeReboot < PlaceOS::Driver
     # auth_protocol: md5, sha, sha224, sha256, sha384 or sha512.
     # priv_protocol: des, aes, aes192, aes256, aes192c or aes256c. Cisco IOS / IOS-XE
     # users with "priv aes 192|256" and md5 or sha auth need aes192c / aes256c
-    # (Reeder key extension); the switch drops requests encrypted with the others.
+    # (Reeder key extension, Net-SNMP's AES-192-C / AES-256-C); the switch drops
+    # requests encrypted with the others.
     # On Catalyst, allow BRIDGE-MIB reads in the VLAN contexts. For DHCP
     # corroboration, allow CISCO-DHCP-SNOOPING-MIB reads in the default context.
     # The only write access needed is POWER-ETHERNET-MIB::pethPsePortAdminEnable.
