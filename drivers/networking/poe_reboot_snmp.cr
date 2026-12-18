@@ -222,6 +222,7 @@ module Networking
 
     record FdbResult, locations : Hash(String, Array(FdbLocation)) = Hash(String, Array(FdbLocation)).new,
       shared : Set(Int32) = Set(Int32).new,
+      occupants : Hash(Int32, Set(String)) = Hash(Int32, Set(String)).new,
       issues : Hash(String, Set(String)) = Hash(String, Set(String)).new do
       def add_issue(mac : String, vlan : Int32?, issue : String)
         scope = vlan ? "VLAN #{vlan} forwarding entry" : "Forwarding entry"
@@ -470,6 +471,7 @@ module Networking
           result.add_issue(address, vlan, "has no ifIndex mapping for bridge port #{bridge_port}") if target_ips
           next
         end
+        (result.occupants[if_index] ||= Set(String).new) << address
         previous = first_mac[if_index] ||= address
         result.shared << if_index if previous != address
         next unless target_ips

@@ -34,6 +34,9 @@ class Networking::PoeReboot < PlaceOS::Driver
     # {"192.0.2.1": {"10104": {"group": 1, "port": 4}}}.
     poe_port_mappings:  {} of String => Hash(Int32, PoeRebootSnmp::PoeIndex),
     reboot_off_seconds: 5,
+    # previously_seen is maintained by the driver: the last verified switch
+    # port of each device. reboot_device falls back to it when a device, e.g.
+    # one that has crashed, can no longer be located.
     # Remove the leading underscores to enable an automatic reboot schedule.
     _reboot_cron:     "0 3 * * 0",
     _reboot_timezone: "Australia/Sydney",
@@ -113,7 +116,12 @@ class Networking::PoeReboot < PlaceOS::Driver
   end
 
   record RebootResult, ips : Array(String), switch_ip : String, poe_group : Int32, poe_port : Int32,
-    outcome : String, error : String? do
+    outcome : String, error : String?, source : String? = nil do
+    include JSON::Serializable
+  end
+
+  record SeenPort, switch_ip : String, poe_group : Int32, poe_port : Int32, if_index : Int32, mac : String,
+    interface_name : String? do
     include JSON::Serializable
   end
 
@@ -123,9 +131,17 @@ class Networking::PoeReboot < PlaceOS::Driver
   end
 
   @options : Options? = nil
+  @previously_seen = {} of String => SeenPort
+  @ignore_update = false
   @running = false
 
   def on_update
+    # Saving previously_seen is the driver's own change, not a new configuration.
+    ignore, @ignore_update = @ignore_update, false
+    seen = setting?(Hash(String, SeenPort), :previously_seen) || {} of String => SeenPort
+    return if ignore && seen == @previously_seen
+    @previously_seen = seen
+
     # A sweep keeps its original settings for restoration. A settings change
     # prevents it from starting another power cycle under those settings.
     @options = nil
@@ -174,7 +190,7 @@ class Networking::PoeReboot < PlaceOS::Driver
 
     with_operation do |options|
       restore_pending(options)
-      discover(options, AddressResolution.new)
+      remember(discover(options, AddressResolution.new)) if @options == options
     end
   end
 
@@ -237,11 +253,70 @@ class Networking::PoeReboot < PlaceOS::Driver
     manual_reboot do |options|
       resolution = AddressResolution.new
       discovery = discover(options, resolution, Set{address}, publish: false)
+      if discovery[:absent].has_key?(address) && (seen = @previously_seen[address]?)
+        next cycle_seen(options, resolution, address, seen, discovery[:absent][address])
+      end
       raise "Discovery incomplete for #{address}" unless discovery[:complete]
       raise discovery[:unresolved][address] if discovery[:unresolved].has_key?(address)
 
       cycle_matches(options, resolution, discovery[:matches])
     end
+  end
+
+  # Save the verified port of each located device. Entries for devices that
+  # are no longer located are kept, so a crashed device can still be rebooted.
+  private def remember(discovery) : Nil
+    seen = @previously_seen.dup
+    if addresses = discovery[:addresses]
+      seen.select! { |ip, _| addresses.includes?(ip) }
+    end
+    discovery[:matches].each do |match|
+      state = match.state
+      entry = SeenPort.new(match.switch.ip, match.index.group, match.index.port, state.if_index,
+        state.mac, state.interface_name)
+      # Another device has taken over this port.
+      seen.reject! do |_, other|
+        other.mac != entry.mac && other.switch_ip == entry.switch_ip &&
+          other.poe_group == entry.poe_group && other.poe_port == entry.poe_port
+      end
+      seen[state.ip] = entry
+    end
+    return if seen == @previously_seen
+
+    @previously_seen = seen
+    @ignore_update = true
+    define_setting(:previously_seen, seen)
+  end
+
+  # Power cycle the port a device was last verified on. The device cannot be
+  # located, so confirm that the port still maps to the same PoE index and
+  # that no other device has been learned on it.
+  private def cycle_seen(options : Options, resolution : AddressResolution, address : String, seen : SeenPort,
+                         current_mac : String?) : RebootResult
+    if current_mac && format_mac(current_mac) != seen.mac
+      raise "#{address} now resolves to MAC #{format_mac(current_mac)}, not the previously seen #{seen.mac}"
+    end
+    switch = configured_switch(options, resolution, seen.switch_ip)
+    mac = seen.mac.delete(':')
+    unless options.prefixes.any? { |prefix| mac.starts_with?(prefix) }
+      raise "MAC manufacturer prefix did not match"
+    end
+    with_agent(options, switch.ip) do |agent|
+      if agent.integer(agent.read("#{PoeRebootSnmp::CISCO_TRUNK}.#{seen.if_index}").first) == 1
+        raise "Previously seen interface is a VLAN trunk"
+      end
+      vlans = switch_setting(options.vlans, resolution, switch)
+      fdb = PoeRebootSnmp.forwarding(agent, vlans.try(&.uniq), {mac => Set{address}})
+      if fdb.occupants.any? { |if_index, macs| if_index != seen.if_index && macs.includes?(mac) }
+        raise "MAC #{seen.mac} has moved from the previously seen port"
+      end
+      if fdb.occupants[seen.if_index]?.try(&.any? { |other| other != mac })
+        raise "Another device is connected to the previously seen port"
+      end
+    end
+
+    index = PoeRebootSnmp::PoeIndex.new(seen.poe_group, seen.poe_port)
+    cycle(options, resolution, switch, index, [address], if_index: seen.if_index).copy_with(source: "previously_seen")
   end
 
   # Use an exact IF-MIB interface name or the POWER-ETHERNET-MIB port index
@@ -392,12 +467,15 @@ class Networking::PoeReboot < PlaceOS::Driver
 
     targets = Hash(String, Set(String)).new
     matched_addresses = Hash(String, Array(String)).new
+    # Devices that could not be located: IP => MAC if a neighbor entry remains.
+    absent = Hash(String, String?).new
     device_addresses.each do |name, ips|
       macs = ips.flat_map { |ip| neighbors[ip]?.try(&.to_a) || [] of String }.uniq
       if options.prefixes.empty?
         unresolved[name] = "No MAC manufacturer prefixes configured"
       elsif macs.empty?
         unresolved[name] = "No IP neighbor entry or DHCP snooping binding"
+        ips.each { |ip| absent[ip] = nil }
       elsif macs.size != 1
         unresolved[name] = "IP resolves to multiple MAC addresses"
       elsif options.prefixes.none? { |prefix| macs.first.starts_with?(prefix) }
@@ -435,7 +513,11 @@ class Networking::PoeReboot < PlaceOS::Driver
       candidates = ips.flat_map { |ip| by_device[ip]? || [] of Match }
       if candidates.empty?
         reasons = ips.flat_map { |ip| forwarding_issues[ip]?.try(&.to_a) || [] of String }
-        unresolved[name] = reasons.uniq.join("; ") unless reasons.empty?
+        if reasons.empty?
+          ips.each { |ip| absent[ip] = targets.find { |_, addresses| addresses.includes?(ip) }.try(&.first) }
+        else
+          unresolved[name] = reasons.uniq.join("; ")
+        end
         next
       end
 
@@ -453,7 +535,9 @@ class Networking::PoeReboot < PlaceOS::Driver
     end
 
     complete = @options == options && switch_errors.empty? && neighbor_errors.empty?
-    result = {matches: eligible.to_a, complete: complete, unresolved: unresolved}
+    # Only known when every configured device name resolved.
+    addresses = device_addresses.values.flatten.to_set if device_addresses.size == devices.size
+    result = {matches: eligible.to_a, complete: complete, unresolved: unresolved, absent: absent, addresses: addresses}
     return result unless publish && @options == options
 
     # Use the configured address as the stable key and report the IP in use.

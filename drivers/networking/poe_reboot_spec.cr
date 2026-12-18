@@ -466,6 +466,42 @@ DriverSpecs.mock_driver "Networking::PoeReboot" do
     fixture.dhcp_hostname = nil
   end
 
+  it "reboots a device that can no longer be located on its previously seen port" do
+    fixture.writes.clear
+    fixture.read_neighbors = false
+    settings(defaults)
+    expect_raises(PlaceOS::Driver::RemoteException, /No IP neighbor entry or DHCP snooping binding/) do
+      exec(:reboot_device, target).get
+    end
+
+    # A discovery that locates the device saves its port.
+    fixture.read_neighbors = true
+    exec(:query_state).get
+    status[:switches][host]["ports"][0]["ip"].should eq(target)
+
+    # Another device on the port blocks the fallback.
+    fixture.read_neighbors = false
+    fixture.shared = true
+    expect_raises(PlaceOS::Driver::RemoteException, /Another device is connected to the previously seen port/) do
+      exec(:reboot_device, target).get
+    end
+    fixture.shared = false
+    fixture.writes.should be_empty
+
+    # The crashed device has aged out of the neighbor and forwarding tables.
+    fixture.fdb_present = false
+    result = exec(:reboot_device, target).get
+    result["outcome"].should eq("rebooted")
+    result["source"].should eq("previously_seen")
+    result["poe_group"].should eq(1)
+    result["poe_port"].should eq(4)
+    fixture.writes.should eq([{PoeSwitchFixture::ADMIN, 2}, {PoeSwitchFixture::ADMIN, 1}])
+  ensure
+    fixture.read_neighbors = true
+    fixture.fdb_present = true
+    fixture.shared = false
+  end
+
   it "checks the DHCP snooping binding again before writing PoE admin state" do
     fixture.writes.clear
     fixture.fdb_status = 5
@@ -666,8 +702,9 @@ DriverSpecs.mock_driver "Networking::PoeReboot" do
 
   it "requires a fresh, allow-listed and unambiguous IP match" do
     fixture.writes.clear
-    settings(defaults)
+    # The device has never been located, so there is no previously seen port.
     fixture.fdb_present = false
+    settings(defaults)
     expect_raises(PlaceOS::Driver::RemoteException, /No learned forwarding entry/) do
       exec(:reboot_device, target).get
     end
@@ -684,6 +721,8 @@ DriverSpecs.mock_driver "Networking::PoeReboot" do
     end
     fixture.writes.should be_empty
     gateway.writes.should be_empty
+  ensure
+    fixture.fdb_present = true
   end
 
   it "cycles an explicit PSE port without a neighbor entry or interface mapping" do
