@@ -403,6 +403,32 @@ DriverSpecs.mock_driver "Networking::PoeReboot" do
     fixture.dhcp_ip = nil
   end
 
+  it "resolves a device from an active DHCP snooping binding when no neighbor entry exists" do
+    fixture.writes.clear
+    fixture.read_neighbors = false
+    settings(defaults)
+    status[:unresolved_devices][target].should eq("No IP neighbor entry or DHCP snooping binding")
+
+    fixture.dhcp_ip = target
+    fixture.dhcp_status = 2
+    exec(:query_state).get
+    status[:unresolved_devices][target].should eq("No IP neighbor entry or DHCP snooping binding")
+
+    fixture.dhcp_status = 1
+    exec(:query_state).get
+    row = status[:switches][host]["ports"][0]
+    row["ip"].should eq(target)
+    row["mac"].should eq("00:11:22:33:44:55")
+    row["interface_name"].should eq("Gi1/0/4")
+    status[:unresolved_devices].as_h.should be_empty
+    exec(:reboot_device, target).get["outcome"].should eq("rebooted")
+    fixture.writes.should eq([{PoeSwitchFixture::ADMIN, 2}, {PoeSwitchFixture::ADMIN, 1}])
+  ensure
+    fixture.read_neighbors = true
+    fixture.dhcp_ip = nil
+    fixture.dhcp_status = 1
+  end
+
   it "checks the DHCP snooping binding again before writing PoE admin state" do
     fixture.writes.clear
     fixture.fdb_status = 5

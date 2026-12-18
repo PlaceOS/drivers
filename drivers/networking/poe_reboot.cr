@@ -13,7 +13,8 @@ class Networking::PoeReboot < PlaceOS::Driver
     device_ips:   [] of String,
     mac_prefixes: [] of String,
     # Optional SNMP sources for neighbor tables, e.g. the target VLANs' gateways.
-    # When empty, the driver reads neighbors from switch_ips.
+    # When empty, the driver reads neighbors from switch_ips. IPv4 devices with
+    # no neighbor entry are looked up in switch_ips' DHCP snooping bindings.
     neighbor_ips: [] of String,
     snmp:         {version: "v2c", community: ""},
     # For v3, use username, auth_protocol/auth_password and priv_protocol/priv_password.
@@ -23,7 +24,7 @@ class Networking::PoeReboot < PlaceOS::Driver
     # (Reeder key extension, Net-SNMP's AES-192-C / AES-256-C); the switch drops
     # requests encrypted with the others.
     # On Catalyst, allow BRIDGE-MIB reads in the VLAN contexts. For DHCP
-    # corroboration, allow CISCO-DHCP-SNOOPING-MIB reads in the default context.
+    # snooping lookups, allow CISCO-DHCP-SNOOPING-MIB reads in the default context.
     # The only write access needed is POWER-ETHERNET-MIB::pethPsePortAdminEnable.
     # snmp.port and snmp.timeout (seconds) default to 161 and 3.
     # Optional VLAN IDs per switch, e.g. {"192.0.2.1": [10, 20]}.
@@ -339,6 +340,16 @@ class Networking::PoeReboot < PlaceOS::Driver
       rescue error
         neighbor_errors[name] = error.message || error.class.name
       end
+
+      # Access switches rarely hold neighbor entries for their own clients.
+      missing = ips.reject { |ip| neighbors.has_key?(ip) || ip.includes?(':') }.to_set
+      unless missing.empty?
+        switch_addresses.values.uniq.each do |ip|
+          with_agent(options, ip) { |agent| PoeRebootSnmp.dhcp_neighbors(agent, missing, neighbors) }
+        rescue error
+          switch_errors[ip] = error.message || error.class.name
+        end
+      end
     end
 
     targets = Hash(String, Set(String)).new
@@ -348,7 +359,7 @@ class Networking::PoeReboot < PlaceOS::Driver
       if options.prefixes.empty?
         unresolved[name] = "No MAC manufacturer prefixes configured"
       elsif macs.empty?
-        unresolved[name] = "IP neighbor entry unavailable"
+        unresolved[name] = "No IP neighbor entry or DHCP snooping binding"
       elsif macs.size != 1
         unresolved[name] = "IP resolves to multiple MAC addresses"
       elsif options.prefixes.none? { |prefix| macs.first.starts_with?(prefix) }

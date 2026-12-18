@@ -266,6 +266,22 @@ module Networking
       end
     end
 
+    # Fills in targets from active DHCPv4 snooping bindings (cdsBindingsIpAddress,
+    # indexed by VLAN and MAC). An access switch holds these for its own ports
+    # even when it has no neighbor entry for the device.
+    def self.dhcp_neighbors(agent : Agent, targets : Set(String), result : Hash(String, Set(String)))
+      agent.column("#{DHCP_BINDINGS}.4") do |index, binding|
+        bytes = agent.octets(binding)
+        next unless bytes && bytes.size == 4 && targets.includes?(bytes.join('.'))
+        # MacAddress is fixed-width in this table index, after the VLAN arc.
+        octets = index.split('.')[1..].compact_map(&.to_u8?)
+        next unless index.count('.') == 6 && octets.size == 6
+        address = mac(Bytes.new(6) { |i| octets[i] })
+        ip = dhcp_binding_ip(agent, index)
+        (result[ip] ||= Set(String).new) << address if address && ip && targets.includes?(ip)
+      end
+    end
+
     def self.poe_ports(agent : Agent, configured : Hash(Int32, PoeIndex)) : Hash(Int32, PoeIndex)
       entities = Hash(Int32, Array(PoeIndex)).new
       agent.column(CISCO_PSE_ENT) do |index, binding|
@@ -464,11 +480,12 @@ module Networking
         value == FdbStatus::Other.value || value == FdbStatus::Management.value
     end
 
-    def self.dhcp_binding_ip(agent : Agent, index : String, if_index : Int32) : String?
+    def self.dhcp_binding_ip(agent : Agent, index : String, if_index : Int32? = nil) : String?
       address_type, address, interface, lease, status = agent.read(
         "#{DHCP_BINDINGS}.3.#{index}", "#{DHCP_BINDINGS}.4.#{index}", "#{DHCP_BINDINGS}.5.#{index}",
         "#{DHCP_BINDINGS}.6.#{index}", "#{DHCP_BINDINGS}.7.#{index}")
-      return unless agent.integer(status) == 1 && agent.integer(interface) == if_index
+      return unless agent.integer(status) == 1
+      return if if_index && agent.integer(interface) != if_index
       return unless lease.tag_class.application? && lease.tag_number == SNMP::AppTags::Gauge32.value && lease.get_unsigned32 > 0
       return unless agent.integer(address_type) == 1
       if (bytes = agent.octets(address)) && bytes.size == 4
