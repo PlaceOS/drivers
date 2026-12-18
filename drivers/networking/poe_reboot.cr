@@ -117,6 +117,11 @@ class Networking::PoeReboot < PlaceOS::Driver
     include JSON::Serializable
   end
 
+  record DhcpDevice, switch : String, ip : String, mac : String, vlan : Int32, interface_name : String?,
+    hostname : String?, configured : Bool do
+    include JSON::Serializable
+  end
+
   @options : Options? = nil
   @running = false
 
@@ -171,6 +176,39 @@ class Networking::PoeReboot < PlaceOS::Driver
       restore_pending(options)
       discover(options, AddressResolution.new)
     end
+  end
+
+  # Lists the DHCP clients on the configured switches whose MAC matches
+  # mac_prefixes, from the switches' DHCP snooping bindings. `configured` is
+  # true for devices already in device_ips.
+  @[Security(Level::Support)]
+  def matching_devices : Array(DhcpDevice)
+    options = @options
+    raise "PoE reboot settings are not configured" unless options
+
+    resolution = AddressResolution.new
+    configured = options.devices.flat_map do |name|
+      resolution.device_addresses(name)
+    rescue Socket::Error
+      [] of String
+    end.to_set
+
+    devices = [] of DhcpDevice
+    options.switches.uniq { |name| resolution.endpoint(name) }.each do |name|
+      with_agent(options, resolution.endpoint(name)) do |agent|
+        names = Hash(Int32, String?).new
+        PoeRebootSnmp.dhcp_clients(agent, options.prefixes).each do |client|
+          interface = client.if_index.try do |if_index|
+            names.put_if_absent(if_index) do
+              agent.octets(agent.read("#{PoeRebootSnmp::IF_NAME}.#{if_index}").first).try { |bytes| String.new(bytes).presence }
+            end
+          end
+          devices << DhcpDevice.new(name, client.ip, format_mac(client.mac), client.vlan, interface,
+            client.hostname, configured.includes?(client.ip))
+        end
+      end
+    end
+    self[:matching_devices] = devices
   end
 
   @[Security(Level::Administrator)]

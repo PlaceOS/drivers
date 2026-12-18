@@ -215,6 +215,8 @@ module Networking
 
     record DhcpBinding, index : String, ip : String
 
+    record DhcpClient, ip : String, mac : String, vlan : Int32, if_index : Int32?, hostname : String?
+
     record FdbLocation, if_index : Int32, bridge_port : Int32, port_oid : String, status_oid : String,
       context_vlan : Int32?, vlan : Int32?, dhcp_binding : DhcpBinding?
 
@@ -280,6 +282,28 @@ module Networking
         ip = dhcp_binding_ip(agent, index)
         (result[ip] ||= Set(String).new) << address if address && ip && targets.includes?(ip)
       end
+    end
+
+    # Active DHCPv4 snooping bindings whose MAC starts with one of the prefixes.
+    # cdsBindingsHostname carries DHCP option 12 where the switch supports it.
+    def self.dhcp_clients(agent : Agent, prefixes : Array(String)) : Array(DhcpClient)
+      clients = [] of DhcpClient
+      agent.column("#{DHCP_BINDINGS}.4") do |index, binding|
+        arcs = index.split('.')
+        octets = arcs[1..].compact_map(&.to_u8?)
+        vlan = arcs.first.to_i?
+        next unless vlan && arcs.size == 7 && octets.size == 6
+        address = mac(Bytes.new(6) { |i| octets[i] })
+        next unless address && prefixes.any? { |prefix| address.starts_with?(prefix) }
+        bytes = agent.octets(binding)
+        next unless bytes && bytes.size == 4
+        type, interface, status, hostname = agent.read("#{DHCP_BINDINGS}.3.#{index}",
+          "#{DHCP_BINDINGS}.5.#{index}", "#{DHCP_BINDINGS}.7.#{index}", "#{DHCP_BINDINGS}.8.#{index}")
+        next unless agent.integer(type) == 1 && agent.integer(status) == 1
+        name = agent.octets(hostname).try { |value| String.new(value).scrub.presence }
+        clients << DhcpClient.new(bytes.join('.'), address, vlan, agent.integer(interface), name)
+      end
+      clients
     end
 
     def self.poe_ports(agent : Agent, configured : Hash(Int32, PoeIndex)) : Hash(Int32, PoeIndex)

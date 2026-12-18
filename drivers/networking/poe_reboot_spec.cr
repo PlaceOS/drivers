@@ -31,6 +31,7 @@ private class PoeSwitchFixture
   property dhcp_interface = 10104
   property dhcp_status = 1
   property dhcp_lease = 300_u32
+  property dhcp_hostname : String? = nil
   property dhcp_reads_remaining : Int32? = nil
   property bridge_port_mapped = true
   property bridge_if_index = 10104
@@ -155,6 +156,10 @@ private class PoeSwitchFixture
         values.each do |column, value|
           oid = "#{DHCP_ENTRY}.#{column}.#{suffix}"
           rows[oid] = SNMP::VarBind.from_value(oid, value)
+        end
+        if hostname = @dhcp_hostname
+          oid = "#{DHCP_ENTRY}.8.#{suffix}"
+          rows[oid] = SNMP::VarBind.from_value(oid, ASN1::BER.new.set_bytes(hostname.to_slice))
         end
       end
       if @read_neighbors
@@ -427,6 +432,38 @@ DriverSpecs.mock_driver "Networking::PoeReboot" do
     fixture.read_neighbors = true
     fixture.dhcp_ip = nil
     fixture.dhcp_status = 1
+  end
+
+  it "lists DHCP clients matching the MAC prefixes with their hostnames" do
+    fixture.writes.clear
+    settings(defaults)
+    exec(:matching_devices).get.as_a.should be_empty
+
+    fixture.dhcp_ip = target
+    devices = exec(:matching_devices).get.as_a
+    devices.size.should eq(1)
+    devices[0]["switch"].should eq(host)
+    devices[0]["ip"].should eq(target)
+    devices[0]["mac"].should eq("00:11:22:33:44:55")
+    devices[0]["vlan"].should eq(42)
+    devices[0]["interface_name"].should eq("Gi1/0/4")
+    devices[0]["hostname"]?.should be_nil
+    devices[0]["configured"].should eq(true)
+
+    fixture.dhcp_hostname = "panel-3-17"
+    fixture.dhcp_ip = "192.0.2.43"
+    devices = exec(:matching_devices).get.as_a
+    devices[0]["ip"].should eq("192.0.2.43")
+    devices[0]["hostname"].should eq("panel-3-17")
+    devices[0]["configured"].should eq(false)
+    status[:matching_devices].as_a.size.should eq(1)
+
+    settings(defaults.merge({mac_prefixes: ["aa:bb:cc"]}))
+    exec(:matching_devices).get.as_a.should be_empty
+    fixture.writes.should be_empty
+  ensure
+    fixture.dhcp_ip = nil
+    fixture.dhcp_hostname = nil
   end
 
   it "checks the DHCP snooping binding again before writing PoE admin state" do
